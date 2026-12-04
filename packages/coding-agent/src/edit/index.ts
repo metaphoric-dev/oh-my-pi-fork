@@ -341,12 +341,8 @@ async function chmodMovedFile(filePath: string, mode: number): Promise<void> {
 	}
 }
 
-/** Memoized native inspection, tagged onto the streamed args object it describes. */
-const kInspection = Symbol("edit.inspection");
-
-interface InspectedArgs {
-	[kInspection]?: { mode: EditMode; inspection: EditInspection };
-}
+/** Memoized native inspection per streamed args object, kept off the object so callers see their args unchanged. */
+const inspections = new WeakMap<object, { mode: EditMode; inspection: EditInspection }>();
 
 /** A native edit session paired with the router context its URL targets resolve with. */
 interface OpenEditSession {
@@ -620,12 +616,12 @@ export class EditTool implements AgentTool<TInput> {
 	/**
 	 * TTSR asks `matcherPaths` and `matcherEntries` (and approval asks again)
 	 * for the same streamed args object on every delta, and the native inspect
-	 * re-parses the whole payload each time; the result is tagged onto the args
-	 * so repeat lookups for one object pay once.
+	 * re-parses the whole payload each time; the result is memoized per args
+	 * object so repeat lookups for one object pay once.
 	 */
 	#inspect(args: unknown): EditInspection {
-		const tagged = typeof args === "object" && args !== null ? (args as InspectedArgs) : undefined;
-		const cached = tagged?.[kInspection];
+		const key = typeof args === "object" && args !== null ? args : undefined;
+		const cached = key && inspections.get(key);
 		if (cached?.mode === this.mode) return cached.inspection;
 		let inspection: EditInspection;
 		try {
@@ -633,7 +629,7 @@ export class EditTool implements AgentTool<TInput> {
 		} catch {
 			inspection = { paths: [], entries: [], fileOps: [] };
 		}
-		if (tagged) tagged[kInspection] = { mode: this.mode, inspection };
+		if (key) inspections.set(key, { mode: this.mode, inspection });
 		return inspection;
 	}
 
