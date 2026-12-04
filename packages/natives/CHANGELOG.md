@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Fixed `ast-grep` preview file-level warnings to name the affected file, and to print each distinct warning once; pattern-level warnings still carry no file name ([#5](https://github.com/metaphoric-dev/oh-my-pi-fork/pull/5)).
 - `htmlToMarkdown` again rejects HTML nested deeper than 64 levels, with or without `cleanContent`, instead of converting it silently.
 
 ## [18.14.0] - 2026-10-29
