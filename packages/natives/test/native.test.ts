@@ -1128,6 +1128,11 @@ try {
 				/Conversion error: .*effective depth limit of 64/,
 			);
 		});
+		it("should reject depth-truncated HTML without cleanContent", async () => {
+			const html = `${"<div>".repeat(90)}<p>deep-content</p>${"</div>".repeat(90)}`;
+
+			await expect(htmlToMarkdown(html)).rejects.toThrow(/Conversion error: .*effective depth limit of 64/);
+		});
 
 		it("should survive pathologically deep HTML", async () => {
 			const script = `
