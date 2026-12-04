@@ -1026,14 +1026,16 @@ mod tests {
 	#[cfg(unix)]
 	#[test]
 	fn live_reference_daemon_listing_and_auth() {
-		let Some(rsync) = ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync", "/usr/bin/rsync"]
+		let Some((rsync, version)) = ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync", "/usr/bin/rsync"]
 			.into_iter()
 			.map(Path::new)
-			.find(|p| p.exists() && is_samba_rsync(p))
+			.filter(|p| p.exists())
+			.filter_map(|p| rsync_version_stdout(p).map(|stdout| (p, stdout)))
+			.find(|(_, stdout)| is_samba_rsync_version(stdout))
 		else {
 			return;
 		};
-		let advertised = reference_daemon_protocol(rsync);
+		let advertised = reference_daemon_protocol_from_version(&version);
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
 		std::fs::create_dir(root.join("data")).unwrap();
@@ -1131,13 +1133,23 @@ mod tests {
 		assert_eq!(err.code, 5);
 	}
 
-	/// openrsync (`/usr/bin/rsync` on macOS) has no daemon mode.
+	/// Single `rsync --version` probe shared by the reference-daemon test: the
+	/// samba check and the protocol parse both derive from this stdout, so the
+	/// subprocess runs once per candidate binary instead of twice.
 	#[cfg(unix)]
-	fn is_samba_rsync(path: &Path) -> bool {
+	fn rsync_version_stdout(path: &Path) -> Option<String> {
 		std::process::Command::new(path)
 			.arg("--version")
 			.output()
-			.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).starts_with("rsync  version 3."))
+			.ok()
+			.map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+	}
+
+	/// Whether `rsync --version` output identifies Samba rsync, not openrsync
+	/// (`/usr/bin/rsync` on macOS has no daemon mode).
+	#[cfg(unix)]
+	fn is_samba_rsync_version(stdout: &str) -> bool {
+		stdout.starts_with("rsync  version 3.")
 	}
 
 	/// The protocol the reference daemon speaks, from `rsync --version`
@@ -1146,18 +1158,30 @@ mod tests {
 	/// holds wherever the host rsync speaks another protocol; the negotiated
 	/// session protocol is then the minimum of ours (33 in `base_cfg`) and this.
 	#[cfg(unix)]
-	fn reference_daemon_protocol(rsync: &Path) -> u32 {
-		let output = std::process::Command::new(rsync)
-			.arg("--version")
-			.output()
-			.expect("reference rsync --version runs");
-		let stdout = String::from_utf8_lossy(&output.stdout);
+	fn reference_daemon_protocol_from_version(stdout: &str) -> u32 {
 		stdout
 			.split("protocol version")
 			.nth(1)
 			.and_then(|tail| tail.split_whitespace().next())
 			.and_then(|version| version.parse().ok())
 			.expect("reference rsync --version reports its protocol version")
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn reference_version_output_parsing() {
+		assert!(is_samba_rsync_version("rsync  version 3.4.1  protocol version 32\n"));
+		assert!(is_samba_rsync_version("rsync  version 3.2.7  protocol version 31\n"));
+		assert!(!is_samba_rsync_version("openrsync: protocol version 0\n"));
+		assert!(!is_samba_rsync_version(""));
+		assert_eq!(
+			reference_daemon_protocol_from_version("rsync  version 3.4.1  protocol version 32\n"),
+			32
+		);
+		assert_eq!(
+			reference_daemon_protocol_from_version("rsync  version 3.2.7  protocol version 31\n"),
+			31
+		);
 	}
 
 	#[test]
