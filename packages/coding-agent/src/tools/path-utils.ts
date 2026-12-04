@@ -1454,6 +1454,19 @@ export function searchPathTier(args: unknown): ToolTier {
 }
 
 /**
+ * The spelling of a search root to hand the credential guard: the same string
+ * the native search opens. Relative roots resolve against the session cwd, as
+ * {@link resolveToCwd} already did for them; absolute roots pass through
+ * verbatim because `path.resolve` would collapse `..` before symlinks while
+ * the native keeps the root as given (`crates/pi-walker/src/fs/root.rs`) and
+ * lets the kernel resolve `..` after symlinks. Checking a collapsed spelling
+ * can name another file than the searched one.
+ */
+function anchorSearchRootForGuard(cwd: string, root: string): string {
+	return path.isAbsolute(root) ? root : path.resolve(cwd, root);
+}
+
+/**
  * Shared path-input pipeline for `search`, `ast_grep`, and `ast_edit`:
  *  1. normalize + reject empty paths,
  *  2. materialize external URLs; internal URLs stay URLs for the native search's filesystem,
@@ -1569,7 +1582,8 @@ export async function resolveToolSearchScope(opts: ToolScopeOptions): Promise<To
 	}
 
 	for (const root of [searchPath, ...(multiTargets ?? []).map(target => target.basePath), ...(exactFilePaths ?? [])]) {
-		if (!internalRouter.canHandle(root)) await assertNotCredentialStore(path.resolve(cwd, root), opts.agentDir);
+		if (!internalRouter.canHandle(root))
+			await assertNotCredentialStore(anchorSearchRootForGuard(cwd, root), opts.agentDir);
 	}
 
 	let isDirectory: boolean;
