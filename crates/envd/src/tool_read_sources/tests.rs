@@ -655,3 +655,52 @@ async fn seeds_every_send_with_the_authored_origin_class() {
 		.expect("an unseeded send keeps its first hop");
 	assert_eq!(response.status, 200);
 }
+
+/// A 429 resend keeps the authored origin's seed: authored as a loopback
+/// literal under a non-public origin, the retry replays into a redirect that
+/// stays inside the non-public class and must still be followed. An unseeded
+/// resend treats the origin as globally routable and refuses the same
+/// redirect, so dropping the seed on retry turns this recovery into a
+/// refusal. The literal first hop skips resolution without recording, so the
+/// retry's redirect check still sees the seed instead of a re-recorded class.
+#[tokio::test]
+async fn retried_send_keeps_the_authored_origin_seed() {
+	let limited = Arc::new(AtomicUsize::new(0));
+	let limited_calls = Arc::clone(&limited);
+	let server = serve(move |request| match request.uri().path() {
+		"/start" => {
+			if limited_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+				Response::builder()
+					.status(StatusCode::TOO_MANY_REQUESTS)
+					.header(RETRY_AFTER, "0")
+					.body(Full::new(Bytes::from_static(b"slow down")))
+					.expect("first rate-limit response")
+			} else {
+				Response::builder()
+					.status(StatusCode::FOUND)
+					.header(LOCATION, "/final")
+					.body(Full::new(Bytes::new()))
+					.expect("redirect staying inside the seeded class")
+			}
+		},
+		"/final" => Response::builder()
+			.status(StatusCode::OK)
+			.body(Full::new(Bytes::from_static(b"recovered")))
+			.expect("recovered response"),
+		path => panic!("unexpected retry path {path}"),
+	})
+	.await;
+
+	let url = Url::parse(&format!("{}/start", server.base)).expect("parse loopback literal URL");
+	let response = SystemHttpClient::new()
+		.request_with_retries(
+			Some(omp_http::AddressClass::NonPublic),
+			url.clone(),
+			HttpRequest::new(url.as_str()),
+		)
+		.await
+		.expect("a seeded retry must follow a redirect inside its own class");
+	assert_eq!(response.status, 200);
+	assert_eq!(response.body, Bytes::from_static(b"recovered"));
+	assert_eq!(limited.load(Ordering::SeqCst), 2);
+}
