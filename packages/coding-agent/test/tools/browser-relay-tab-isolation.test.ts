@@ -6,7 +6,6 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { findFreeCdpPort } from "@oh-my-pi/pi-coding-agent/tools/browser/attach";
 import { ensureChromiumExecutable } from "@oh-my-pi/pi-coding-agent/tools/browser/launch";
 import { acquireBrowser, releaseBrowser } from "@oh-my-pi/pi-coding-agent/tools/browser/registry";
-import { unpackedExtensionId } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/extension-files";
 import { waitForRelayExtension } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/probe";
 import { type RelayServer, startRelayServer } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/server";
 import type {
@@ -112,12 +111,12 @@ async function launchRelayFixture(
 			executablePath: await ensureChromiumExecutable(),
 			headless: true,
 			pipe: true,
-			enableExtensions: [extensionDir],
+			enableExtensions: true,
 			args: ["--no-first-run", "--no-default-browser-check", "--use-mock-keychain"],
 		});
 		browsers.push(browser);
-		const extensionId = await unpackedExtensionId(extensionDir);
-		if (!extensionId) throw new Error("Missing relay extension directory");
+		// Puppeteer does not await the installs `enableExtensions: [path]` starts; the options page needs this one done.
+		const extensionId = await browser.installExtension(extensionDir);
 		// A service worker is transient: it may start and stop before Puppeteer observes its target.
 		// An extension page can wake it via runtime messaging and remains available for tab queries.
 		const page = await browser.newPage();
@@ -282,10 +281,12 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 	}, 60_000);
 
 	it("opens a default tab in the browser of the tab omp used last, not the first selected one", async () => {
-		const secondHello = Promise.withResolvers<void>();
-		let hellos = 0;
-		const fixture = await launchRelayFixture(message => {
-			if (message === "extension connected" && ++hellos === 2) secondHello.resolve();
+		const secondBrowserConnected = Promise.withResolvers<void>();
+		const connectedBrowsers = new Set<unknown>();
+		const fixture = await launchRelayFixture((message, data) => {
+			if (message === "extension connected" && connectedBrowsers.add(data?.instanceId).size === 2) {
+				secondBrowserConnected.resolve();
+			}
 		});
 		// The first browser shows the first selected tab, which a new tab would otherwise follow.
 		const human = await fixture.browser.newPage();
@@ -303,8 +304,8 @@ describe.skipIf(!CHROMIUM_AVAILABLE)("relay tab ownership", () => {
 			// Borrowing waits until the relay lists the tab, so the first browser's selected tab is listed first.
 			const inFirst = await acquireTab(names[0]!, relay, { target: "Human sentinel", timeoutMs: 15_000 });
 			const other = await fixture.launchBrowser();
-			// The relay announces a browser's tabs to connected clients only as they change after its hello.
-			await secondHello.promise;
+			// Borrowing waits only a moment for the relay to list a tab: let the second browser's extension connect first.
+			await secondBrowserConnected.promise;
 			await (await other.browser.newPage()).goto(`${fixture.origin}/first`);
 			const inSecond = await acquireTab(names[1]!, relay, { target: "First", timeoutMs: 15_000 });
 			expect(browserOf(inSecond.tab.targetId)).not.toBe(browserOf(inFirst.tab.targetId));
