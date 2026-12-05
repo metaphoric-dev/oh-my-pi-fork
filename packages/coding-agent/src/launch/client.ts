@@ -32,6 +32,7 @@ const BROKER_SPAWN_OPTIONS = { detached: true, windowsHide: true } as const;
 
 interface PendingRequest {
 	operation: DaemonOperation;
+	socket: IpcConnection;
 	resolve: (result: DaemonRpcResult) => void;
 	reject: (error: Error) => void;
 	timer: NodeJS.Timeout;
@@ -65,6 +66,13 @@ export interface DaemonBrokerClient {
 
 /** A request reached the broker and the broker rejected the operation. */
 export class DaemonBrokerRejectedError extends Error {}
+
+/** The connection carrying a request closed before the broker answered it. */
+class DaemonBrokerConnectionClosedError extends Error {
+	constructor() {
+		super("Daemon broker connection closed");
+	}
+}
 
 async function readOrCreateToken(runtimeDir: string): Promise<string> {
 	await fs.mkdir(runtimeDir, { recursive: true, mode: 0o700 });
@@ -111,6 +119,24 @@ function requestTimeoutMs(operation: DaemonOperation): number {
 	}
 }
 
+/**
+ * Read-only operations that answer at once. When the connection closes before
+ * the answer arrives (a broker handing its scope off closes every connection),
+ * the broker changed nothing for the request, so a fresh connection may ask again.
+ */
+function isReplayable(operation: DaemonOperation): boolean {
+	switch (operation.op) {
+		case "ping":
+		case "list":
+		case "describe":
+			return true;
+		case "logs":
+			return !operation.follow;
+		default:
+			return false;
+	}
+}
+
 class SocketDaemonClient implements DaemonBrokerClient {
 	readonly projectDir: string;
 	readonly #runtimeDir: string;
@@ -139,11 +165,20 @@ class SocketDaemonClient implements DaemonBrokerClient {
 	}
 
 	async request(operation: DaemonOperation, signal?: AbortSignal): Promise<DaemonRpcResult> {
+		try {
+			return await this.#requestOnce(operation, signal);
+		} catch (error) {
+			if (!(error instanceof DaemonBrokerConnectionClosedError) || !isReplayable(operation)) throw error;
+			return this.#requestOnce(operation, signal);
+		}
+	}
+
+	async #requestOnce(operation: DaemonOperation, signal?: AbortSignal): Promise<DaemonRpcResult> {
 		if (this.#closed) throw new Error("Daemon broker client is closed");
 		if (signal?.aborted) throw new Error("Daemon broker request aborted");
 		await this.#connect();
 		const socket = this.#socket;
-		if (!socket || socket.closed) throw new Error("Daemon broker socket is unavailable");
+		if (!socket || socket.closed) throw new DaemonBrokerConnectionClosedError();
 
 		const completionUnsubscribes = [...this.#completionUnsubscribes];
 		const completionReplays = [...this.#completionReplays];
@@ -156,7 +191,7 @@ class SocketDaemonClient implements DaemonBrokerClient {
 			pending.removeAbort?.();
 			reject(new Error(`Daemon ${operation.op} request timed out`));
 		}, requestTimeoutMs(operation));
-		const pending: PendingRequest = { operation, resolve, reject, timer };
+		const pending: PendingRequest = { operation, socket, resolve, reject, timer };
 		if (signal) {
 			const abort = (): void => {
 				if (!this.#pending.delete(id)) return;
@@ -324,22 +359,21 @@ class SocketDaemonClient implements DaemonBrokerClient {
 	#bindSocket(socket: IpcConnection): void {
 		this.#socket = socket;
 		socket.start(
-			line => this.#onLine(line),
+			line => this.#onLine(socket, line),
 			() => {
-				// One stable error regardless of the close reason.
 				if (this.#socket === socket) this.#socket = undefined;
-				this.#rejectPending(new Error("Daemon broker connection closed"));
+				this.#rejectPending(new DaemonBrokerConnectionClosedError(), socket);
 				this.#scheduleCompletionReconnect();
 			},
 		);
 	}
 
-	#onLine(line: string): void {
+	#onLine(socket: IpcConnection, line: string): void {
 		let decoded: unknown;
 		try {
 			decoded = JSON.parse(line);
 		} catch (error) {
-			this.#rejectPending(error instanceof Error ? error : new Error(String(error)));
+			this.#rejectPending(error instanceof Error ? error : new Error(String(error)), socket);
 			return;
 		}
 		let message: DaemonWireMessage;
@@ -356,7 +390,7 @@ class SocketDaemonClient implements DaemonBrokerClient {
 				logger.warn("Ignoring malformed daemon completion", { error: parseError.message });
 				return;
 			}
-			this.#rejectPending(parseError);
+			this.#rejectPending(parseError, socket);
 			return;
 		}
 		if ("event" in message) {
@@ -427,13 +461,15 @@ class SocketDaemonClient implements DaemonBrokerClient {
 		);
 	}
 
-	#rejectPending(error: Error): void {
-		for (const pending of this.#pending.values()) {
+	/** Reject the requests carried by `socket`, or every request when it is omitted. */
+	#rejectPending(error: Error, socket?: IpcConnection): void {
+		for (const [id, pending] of this.#pending) {
+			if (socket && pending.socket !== socket) continue;
+			this.#pending.delete(id);
 			clearTimeout(pending.timer);
 			pending.removeAbort?.();
 			pending.reject(error);
 		}
-		this.#pending.clear();
 	}
 }
 
