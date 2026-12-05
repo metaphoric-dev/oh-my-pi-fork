@@ -28,14 +28,17 @@ var reconnectDelay = RECONNECT_MIN_MS;
 var pingTimer = null;
 var relayInitiatedDetachTabs = new Set;
 var instanceId = null;
-async function ensureInstanceId() {
-  if (instanceId)
-    return instanceId;
-  const key = "relayInstanceId";
-  const stored = await chrome.storage.local.get({ [key]: "" });
-  const existing = stored[key];
-  instanceId = typeof existing === "string" && existing.length > 0 ? existing : crypto.randomUUID();
-  await chrome.storage.local.set({ [key]: instanceId });
+function ensureInstanceId() {
+  instanceId ??= (async () => {
+    const key = "relayInstanceId";
+    const stored = await chrome.storage.local.get({ [key]: "" });
+    const existing = stored[key];
+    if (typeof existing === "string" && existing.length > 0)
+      return existing;
+    const created = crypto.randomUUID();
+    await chrome.storage.local.set({ [key]: created });
+    return created;
+  })();
   return instanceId;
 }
 var browserSession = null;
@@ -248,17 +251,26 @@ function scheduleReconnect() {
   reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
   setTimeout(() => void connect(), delay);
 }
+function isLive(socket) {
+  return socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING;
+}
 async function connect() {
-  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))
+  if (isLive(ws))
     return;
   const settings = await loadSettings();
-  const url = `ws://127.0.0.1:${settings.port}/ext${settings.token ? `?token=${encodeURIComponent(settings.token)}` : ""}`;
+  const url = new URL(`ws://127.0.0.1:${settings.port}/ext${settings.token ? `?token=${encodeURIComponent(settings.token)}` : ""}`).href;
+  if (isLive(ws) && ws?.url === url)
+    return;
+  ws?.close();
   const socket = new WebSocket(url);
   ws = socket;
   socket.onopen = () => {
     reconnectDelay = RECONNECT_MIN_MS;
     setBadge(true);
-    buildHello().then((hello) => post(hello));
+    buildHello().then((hello) => {
+      if (ws === socket)
+        post(hello);
+    });
     clearInterval(pingTimer ?? undefined);
     pingTimer = setInterval(() => post({ t: "ping" }), PING_INTERVAL_MS);
   };
@@ -318,8 +330,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "omp-relay-keepalive")
     connect();
 });
-chrome.storage.onChanged.addListener((_changes, areaName) => {
-  if (areaName !== "local")
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local" || !(("port" in changes) || ("token" in changes)))
     return;
   ws?.close();
   connect();
