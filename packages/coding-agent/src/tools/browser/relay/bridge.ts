@@ -114,8 +114,8 @@ class CdpConnection {
 	}
 }
 
-/** Transport replacement is retryable and must not permanently ban a tab. */
-class ExtensionReplacedError extends Error {}
+/** The extension socket an RPC went out on closed or was replaced: retryable, and never a ban on the tab. */
+class ExtensionSocketLostError extends Error {}
 
 /**
  * Rewrites the files of the extension Chrome knows as `extensionId` to this omp's, when that is the copy this relay
@@ -507,7 +507,7 @@ export class RelayBridge {
 		inst.socket = null;
 		inst.goneSince = Date.now();
 		inst.updating = false;
-		this.#rejectPendingExtensionRpcs(instanceId, new Error("relay extension disconnected"));
+		this.#rejectPendingExtensionRpcs(instanceId, new ExtensionSocketLostError("relay extension disconnected"));
 		// Keep the instance's tabs listed (the browser may reconnect), but drop
 		// debugger state: the attachment died with the service worker.
 		for (const tab of this.#tabs.values()) {
@@ -607,7 +607,7 @@ export class RelayBridge {
 			for (const tab of this.#tabs.values()) {
 				if (tab.instanceId === instanceId) this.#resetRuntime(tab);
 			}
-			this.#rejectPendingExtensionRpcs(instanceId, new ExtensionReplacedError());
+			this.#rejectPendingExtensionRpcs(instanceId, new ExtensionSocketLostError());
 			this.#socketInstance.delete(inst.socket);
 			inst.socket.close();
 		}
@@ -1579,9 +1579,10 @@ export class RelayBridge {
 		if (!hasAutoAttach) return;
 		void this.#ensureAttached(tab, { retryAfterDiscard: true }).then(ok => {
 			if (!ok) {
-				// A refused attach bars the tab until its URL changes. Withdraw the announcement too, or the URL change
-				// finds the tab already announced and neither announces nor attaches it again.
-				if (tab.refusal && tab.announced && this.#tabs.get(tab.tabKey) === tab) this.#retractTab(tab);
+				// Chrome refused the attach, barring the tab until its URL changes, or the browser's socket closed
+				// mid-attach. Withdraw the announcement too, or the URL change or the browser's next hello finds the
+				// tab already announced and neither announces nor attaches it again.
+				if (!this.#eligible(tab) && tab.announced && this.#tabs.get(tab.tabKey) === tab) this.#retractTab(tab);
 				return;
 			}
 			if (tab.discarded || !this.#eligible(tab) || this.#tabs.get(tab.tabKey) !== tab) {
@@ -1884,9 +1885,11 @@ export class RelayBridge {
 			.catch(err => {
 				const error = err instanceof Error ? err.message : String(err);
 				this.#log("attach failed", { tabKey: tab.tabKey, url: tab.url, error });
-				if (!(err instanceof ExtensionReplacedError) && generation === tab.attachGeneration) {
-					tab.refusal = error || "Chrome refused the attach";
+				// A replacement socket whose hello came first takes the attach over; with none, the tab waits for the next.
+				if (err instanceof ExtensionSocketLostError) {
+					return this.#tabs.get(tab.tabKey) === tab ? this.#ensureAttached(tab, opts) : false;
 				}
+				if (generation === tab.attachGeneration) tab.refusal = error || "Chrome refused the attach";
 				return false;
 			})
 			.finally(() => {

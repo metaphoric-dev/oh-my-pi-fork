@@ -2161,6 +2161,45 @@ describe("RelayBridge auto-attach gating", () => {
 		await flush();
 		expect(attachedIds(cdp)).toContain(`TAB${ANON}.1`);
 	});
+
+	it.each([
+		{ tab: "opened after connect", knownAtConnect: false, first: "close" },
+		{ tab: "opened after connect", knownAtConnect: false, first: "hello" },
+		{ tab: "found at connect", knownAtConnect: true, first: "close" },
+		{ tab: "found at connect", knownAtConnect: true, first: "hello" },
+	])("attaches a tab $tab on the socket the extension re-dials mid-attach ($first first)", async scenario => {
+		const bridge = new RelayBridge();
+		const ext = new FakeExtSocket();
+		connect(bridge, ext, scenario.knownAtConnect ? [tab({ tabId: 1 })] : []);
+		const cdp = new FakeCdpSocket();
+		const connId = bridge.cdpConnected(cdp);
+		bridge.cdpMessage(
+			connId,
+			JSON.stringify({ id: ++msgSeq, method: "Target.setDiscoverTargets", params: { discover: true } }),
+		);
+		bridge.cdpMessage(
+			connId,
+			JSON.stringify({ id: ++msgSeq, method: "Target.setAutoAttach", params: { autoAttach: true } }),
+		);
+		await flush();
+		if (!scenario.knownAtConnect) bridge.extMessage(ext, JSON.stringify({ t: "tabCreated", tab: tab({ tabId: 1 }) }));
+		expect(ext.pending("attach").map(r => r.tabId)).toEqual([1]);
+
+		// The extension drops the socket the attach went out on and dials a new one.
+		const replacement = new FakeExtSocket();
+		if (scenario.first === "close") {
+			bridge.extClosed(ext);
+			await flush();
+		}
+		connect(bridge, replacement, [tab({ tabId: 1 })]);
+		await flush();
+
+		expect(replacement.pending("attach").map(r => r.tabId)).toEqual([1]);
+		ack(bridge, replacement, "attach");
+		await flush();
+		expect(attachedIds(cdp)).toContain(`TAB${ANON}.1`);
+		expect(bridge.listTargets().map(target => target.id)).toEqual([`PAGE${ANON}.1`]);
+	});
 });
 
 describe("RelayBridge active tab metadata", () => {
