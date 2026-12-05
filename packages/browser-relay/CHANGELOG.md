@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the extension opening several relay connections when Chrome starts it, and reconnecting right after its first install
+
 ## [18.13.3] - 2026-10-28
 
 ### Changed

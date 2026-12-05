@@ -42,14 +42,17 @@ const relayInitiatedDetachTabs = new Set<number>();
  * several browsers can share one relay and a service-worker restart keeps the
  * browser's tab registry instead of replacing another browser's connection.
  */
-let instanceId: string | null = null;
-async function ensureInstanceId(): Promise<string> {
-	if (instanceId) return instanceId;
-	const key = "relayInstanceId";
-	const stored = await chrome.storage.local.get({ [key]: "" });
-	const existing = stored[key];
-	instanceId = typeof existing === "string" && existing.length > 0 ? existing : crypto.randomUUID();
-	await chrome.storage.local.set({ [key]: instanceId } as Record<string, string>);
+let instanceId: Promise<string> | null = null;
+function ensureInstanceId(): Promise<string> {
+	instanceId ??= (async () => {
+		const key = "relayInstanceId";
+		const stored = await chrome.storage.local.get({ [key]: "" });
+		const existing = stored[key];
+		if (typeof existing === "string" && existing.length > 0) return existing;
+		const created = crypto.randomUUID();
+		await chrome.storage.local.set({ [key]: created } as Record<string, string>);
+		return created;
+	})();
 	return instanceId;
 }
 
@@ -303,16 +306,29 @@ function scheduleReconnect(): void {
 	setTimeout(() => void connect(), delay);
 }
 
+function isLive(socket: WebSocket | null): boolean {
+	return socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING;
+}
+
 async function connect(): Promise<void> {
-	if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+	if (isLive(ws)) return;
 	const settings = await loadSettings();
-	const url = `ws://127.0.0.1:${settings.port}/ext${settings.token ? `?token=${encodeURIComponent(settings.token)}` : ""}`;
+	const url = new URL(
+		`ws://127.0.0.1:${settings.port}/ext${settings.token ? `?token=${encodeURIComponent(settings.token)}` : ""}`,
+	).href;
+	// Wake-ups (worker start, onInstalled, alarm, reconnect timer, settings change) all reach this point: the first
+	// opens the one socket the others keep, unless it dialed settings that changed meanwhile.
+	if (isLive(ws) && ws?.url === url) return;
+	ws?.close();
 	const socket = new WebSocket(url);
 	ws = socket;
 	socket.onopen = () => {
 		reconnectDelay = RECONNECT_MIN_MS;
 		void setBadge(true);
-		void buildHello().then(hello => post(hello));
+		// A socket that replaced this one while the hello was built sends its own.
+		void buildHello().then(hello => {
+			if (ws === socket) post(hello);
+		});
 		clearInterval(pingTimer ?? undefined);
 		pingTimer = setInterval(() => post({ t: "ping" }), PING_INTERVAL_MS);
 	};
@@ -378,9 +394,9 @@ chrome.alarms.onAlarm.addListener(alarm => {
 	if (alarm.name === "omp-relay-keepalive") void connect();
 });
 
-chrome.storage.onChanged.addListener((_changes, areaName) => {
-	if (areaName !== "local") return;
-	// Settings changed: drop the current connection and re-dial with new ones.
+chrome.storage.onChanged.addListener((changes, areaName) => {
+	if (areaName !== "local" || !("port" in changes || "token" in changes)) return;
+	// Settings changed: drop the current connection and re-dial with new ones. The stored instance id is no setting.
 	ws?.close();
 	void connect();
 });
