@@ -114,6 +114,7 @@ describe("session-owned supervised services", () => {
 		let sessionId = "old-session";
 		const callbacks: Array<() => void> = [];
 		const deliveries: Array<[string, DaemonCompletionNotification]> = [];
+		const delivered = Promise.withResolvers<void>();
 		const session: ToolSession = {
 			cwd: projectDir,
 			hasUI: false,
@@ -127,6 +128,7 @@ describe("session-owned supervised services", () => {
 			},
 			queueLaunchCompletion: notification => {
 				deliveries.push([sessionId, notification]);
+				delivered.resolve();
 				return Promise.resolve();
 			},
 		};
@@ -150,8 +152,10 @@ describe("session-owned supervised services", () => {
 			expect(deliveries).toEqual([]);
 
 			switchTo("old-session");
-			// The broker writes the replay before the list response, so the sink has already run.
+			// `wait` reports the exit before the broker persists the completion and queues it, so
+			// it reaches the resumed session either in the list replay or live right after it.
 			await listServices(session);
+			await delivered.promise;
 			expect(
 				deliveries.map(([receiver, { owner, daemon }]) => [receiver, owner, daemon.name, daemon.state]),
 			).toEqual([["old-session", "old-session", "old-service", "failed"]]);
