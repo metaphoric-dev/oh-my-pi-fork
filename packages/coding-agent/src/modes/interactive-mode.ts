@@ -895,8 +895,6 @@ export class InteractiveMode implements InteractiveModeContext {
 		loop: { status: "inactive" },
 	};
 	#reportedModeKey = JSON.stringify(this.#reportedModeState);
-	/** A `ctx.sessionModes.set()` transition is running: concurrent calls are refused. */
-	#modeSetInFlight = false;
 	/** Open mode transitions; `mode_changed` waits until the outermost one settles. */
 	#modeChangeHolds = 0;
 	#modeChangeAwaitsSessionTransition = false;
@@ -3365,6 +3363,11 @@ export class InteractiveMode implements InteractiveModeContext {
 	/** Report a committed mode change; during a session switch it waits so handlers see the restored modes. */
 	#notifyModeChanged(): void {
 		if (this.#modeChangeHolds > 0) return;
+		const accounting = this.session.goalRuntime?.pendingAccounting;
+		if (accounting) {
+			void accounting.then(() => this.#notifyModeChanged());
+			return;
+		}
 		if (this.session.isSessionTransitioning) {
 			if (this.#modeChangeAwaitsSessionTransition) return;
 			this.#modeChangeAwaitsSessionTransition = true;
@@ -3405,7 +3408,7 @@ export class InteractiveMode implements InteractiveModeContext {
 			return refuse("disabled", "Extension mode control is disabled in settings (extensionHandlers.modeControl).");
 		}
 		// Refuse rather than queue: a call from a handler of this transition's own events would deadlock.
-		if (this.#modeSetInFlight || this.#modeChangeHolds > 0) {
+		if (this.#modeChangeHolds > 0 || this.session.goalRuntime.pendingAccounting) {
 			return refuse("busy", "Another mode transition is running; retry after it settles.");
 		}
 		if (!this.#modesRestored || this.session.isSessionTransitioning) {
@@ -3417,16 +3420,16 @@ export class InteractiveMode implements InteractiveModeContext {
 		const transition = this.#planSessionModeTransition(request);
 		if (transition === undefined) return { ok: true, changed: false, state: this.#getSessionModeState() };
 		if (typeof transition !== "function") return refuse(transition.code, transition.message);
-		if (this.session.isBusyForSnapshot) {
+		const reservation = this.session.tryBeginModeChange();
+		if (!reservation) {
 			return refuse("busy", "The session is busy with a turn or compaction; retry once it is idle.");
 		}
 		const before = JSON.stringify(this.#getSessionModeState());
-		this.#modeSetInFlight = true;
 		const hold = this.#holdModeChanges();
 		try {
 			await transition();
 		} finally {
-			this.#modeSetInFlight = false;
+			reservation[Symbol.dispose]();
 			hold[Symbol.dispose]();
 		}
 		const state = this.#getSessionModeState();

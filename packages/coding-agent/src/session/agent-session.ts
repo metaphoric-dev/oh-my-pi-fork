@@ -1853,6 +1853,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 *  commands, image normalization) runs before #promptInFlightCount is
 	 *  incremented, so `isStreaming` alone cannot tell a host that a submission is admitted. */
 	#admittedSubmissionCount = 0;
+	readonly #extensionDispatch = new AsyncLocalStorage<{ active: boolean }>();
+	#modeChangeInFlight = false;
 	#admittedSubmissionsSettled: PromiseWithResolvers<void> | undefined;
 	/** Steers accepted but still being prepared (mentions, images) before they reach the agent queue. */
 	readonly #preparingSteers = new Set<Promise<void>>();
@@ -8348,6 +8350,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * itself. A transition hands its queue on once those nested in it have settled too, awaited or not.
 	 */
 	#enterSessionTransition<T>(rerun: () => Promise<T>): Promise<T> | undefined {
+		if (this.#modeChangeInFlight) throw new SessionBusyError("change sessions");
 		if (this.#projectMoveInput) return this.#projectMoveInput.promise.then(rerun);
 		const store = sessionTransitionTurnScope.getStore();
 		const body = store?.body;
@@ -10625,6 +10628,24 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (this.isBusyForSnapshot) throw new SessionBusyError(action);
 	}
 
+	/** Reserve the current transcript until an extension finishes changing its tools and model. */
+	tryBeginModeChange(): Disposable | undefined {
+		if (this.#modeChangeInFlight || this.isSessionTransitioning || this.isBusyForSnapshot) return undefined;
+		// An idle slash command may change modes during its own submission, never during another's setup.
+		if (
+			this.hasAdmittedSubmission &&
+			!(this.#admittedSubmissionCount === 1 && this.#extensionDispatch.getStore()?.active)
+		) {
+			return undefined;
+		}
+		this.#modeChangeInFlight = true;
+		return {
+			[Symbol.dispose]: () => {
+				this.#modeChangeInFlight = false;
+			},
+		};
+	}
+
 	get goalRuntime(): GoalRuntime {
 		return this.#goalRuntime;
 	}
@@ -12599,8 +12620,11 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		const ctx = this.#extensionRunner.createCommandContext(command.extensionPath);
 
+		const dispatch = { active: true };
 		try {
-			await this.#extensionRunner.runScoped(() => command.handler(args, ctx));
+			await this.#extensionRunner.runScoped(() =>
+				this.#extensionDispatch.run(dispatch, () => command.handler(args, ctx)),
+			);
 			return "ran";
 		} catch (err) {
 			// Emit error via extension runner
@@ -12610,6 +12634,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				error: err instanceof Error ? err.message : String(err),
 			});
 			return "failed";
+		} finally {
+			// Detached callbacks inherit the async context, but not permission to change modes later.
+			dispatch.active = false;
 		}
 	}
 

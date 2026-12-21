@@ -124,7 +124,7 @@ export class GoalRuntime {
 	#turnSnapshot: GoalTurnSnapshot | undefined;
 	#wallClock: GoalWallClockSnapshot;
 	#budgetReportedFor: string | undefined;
-	#accountingTail: Promise<void> = Promise.resolve();
+	#accountingTail: Promise<void> | undefined;
 
 	constructor(host: GoalRuntimeHost) {
 		this.#host = host;
@@ -150,17 +150,20 @@ export class GoalRuntime {
 		return Boolean(state?.enabled && isAccountingStatus(state.goal));
 	}
 
+	/** Settles after the current queue of mutations and their awaited goal_updated handlers. */
+	get pendingAccounting(): Promise<void> | undefined {
+		return this.#accountingTail;
+	}
+
 	async #withAccounting<T>(fn: () => Promise<T> | T): Promise<T> {
 		const previous = this.#accountingTail;
 		const { promise, resolve } = Promise.withResolvers<void>();
-		this.#accountingTail = previous.then(
-			() => promise,
-			() => promise,
-		);
-		await previous.catch(() => {});
+		this.#accountingTail = promise;
+		await previous;
 		try {
 			return await fn();
 		} finally {
+			if (this.#accountingTail === promise) this.#accountingTail = undefined;
 			resolve();
 		}
 	}

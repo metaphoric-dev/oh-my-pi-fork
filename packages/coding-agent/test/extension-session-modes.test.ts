@@ -13,9 +13,10 @@ import { resolveLocalUrlToPath } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { type AgentSession, SessionBusyError } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
+import * as imageLoading from "../src/utils/image-loading";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 import { initTheme } from "../src/ui/theme/service";
 import { createModeTerminal } from "./helpers/mode-terminal";
@@ -187,6 +188,104 @@ describe("ctx.sessionModes in the interactive TUI", () => {
 			["inactive", "active"],
 			["active", "inactive"],
 		]);
+	});
+
+	it("refuses navigation while plan tools are changing and releases the session afterwards", async () => {
+		const { session, modes } = await tui();
+		await session.prompt("source");
+		await session.waitForIdle();
+		const file = session.sessionFile!;
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const activate = session.setActiveToolsByName.bind(session);
+		vi.spyOn(session, "setActiveToolsByName").mockImplementationOnce(async names => {
+			started.resolve();
+			await release.promise;
+			await activate(names);
+		});
+		const entering = modes.set({ mode: "plan", action: "enter" });
+		await started.promise;
+		try {
+			await expect(session.newSession()).rejects.toThrow(SessionBusyError);
+			await expect(session.switchSession(file)).rejects.toThrow(SessionBusyError);
+			await expect(session.fork()).rejects.toThrow(SessionBusyError);
+			await expect(session.navigateTree(session.sessionManager.getLeafId()!)).rejects.toThrow(SessionBusyError);
+		} finally {
+			release.resolve();
+			await entering;
+		}
+		expect(session.sessionFile).toBe(file);
+		expect(session.sessionManager.buildSessionContext().mode).toBe("plan");
+		await session.newSession();
+		expect(session.sessionManager.buildSessionContext().mode).toBe("none");
+	});
+
+	it("refuses a timer inherited from a finished command during the next prompt's normalization", async () => {
+		const normalizing = Promise.withResolvers<void>();
+		const attempted = Promise.withResolvers<SessionModeResult>();
+		const { session, modes } = await tui(pi => {
+			pi.registerCommand("later", {
+				description: "Try to enter vibe during the next prompt",
+				handler: async (_args, ctx) => {
+					void normalizing.promise.then(() => {
+						setTimeout(() => attempted.resolve(ctx.sessionModes!.set({ mode: "vibe", action: "enter" })), 0);
+					});
+				},
+			});
+		});
+		await session.prompt("/later");
+		const tools = session.getEnabledToolNames();
+		const model = session.model;
+		const release = Promise.withResolvers<void>();
+		vi.spyOn(imageLoading, "normalizeModelContextImages").mockImplementationOnce(async images => {
+			normalizing.resolve();
+			await release.promise;
+			return images;
+		});
+		const prompt = session.prompt("next");
+		try {
+			expect(refusal(await attempted.promise)).toBe("busy");
+			expect(session.model).toBe(model);
+			expect(session.getEnabledToolNames()).toEqual(tools);
+			expect(changed(await modes.set({ mode: "plan", action: "exit" }))).toBe(false);
+		} finally {
+			release.resolve();
+			await prompt;
+		}
+	});
+
+	it("refuses nested drop during native budget updates and permits it after accounting settles", async () => {
+		const nested: string[] = [];
+		const { mode, modes } = await tui(pi => {
+			pi.on("goal_updated", async (event, ctx) => {
+				if (event.goal?.tokenBudget !== 900 || event.goal.status !== "active") return;
+				const result = await Promise.race([
+					ctx.sessionModes!.set({ mode: "goal", action: "drop" }),
+					Bun.sleep(500).then(() => undefined),
+				]);
+				nested.push(result ? refusal(result) : "timeout");
+			});
+		});
+		changed(await modes.set({ mode: "goal", action: "enter", objective: "budget" }));
+		await mode.handleGoalModeCommand("budget 900");
+		expect(nested).toEqual(["busy"]);
+		expect(modes.getState().goal.status).toBe("active");
+		expect(changed(await modes.set({ mode: "goal", action: "drop" }))).toBe(true);
+	});
+
+	it("lets mode_changed pause the goal once the native budget update has settled", async () => {
+		const chained = Promise.withResolvers<SessionModeResult>();
+		const { mode, modes } = await tui(pi => {
+			pi.on("mode_changed", (event, ctx) => {
+				if (event.state.goal.status === "active" && event.state.goal.tokenBudget === 900) {
+					chained.resolve(ctx.sessionModes!.set({ mode: "goal", action: "pause" }));
+				}
+			});
+		});
+		changed(await modes.set({ mode: "goal", action: "enter", objective: "budget" }));
+		await mode.handleGoalModeCommand("budget 900");
+		expect(changed(await chained.promise)).toBe(true);
+		expect(modes.getState().goal.status).toBe("paused");
 	});
 
 	it("keeps the slash commands' conflicts, reports repeats as unchanged, and emits nothing for them", async () => {
