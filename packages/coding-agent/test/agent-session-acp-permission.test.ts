@@ -1096,6 +1096,10 @@ it.each([true, false])("shows native edit patch locations with original case (pu
 		const urlInput = "*** Begin Patch\n*** Update File: local:/plan.md\n@@\n-old\n+new\n*** End Patch\n";
 		await expect(run("edit", { input: urlInput }, { id: "edit-url", ctx })).rejects.toThrow("denied by user");
 		expect(bridge.requests).toHaveLength(2);
+		const plan = urlInput.replace("local:/", "local://");
+		await expect(run("edit", { input: plan }, { id: "edit-plan", ctx })).rejects.toThrow("denied by user");
+		expect(bridge.requests[2]).toMatchObject({ toolCallId: "edit-plan", locations: [] });
+		expect(JSON.stringify(bridge.requests[2]!.content)).toContain("local://plan.md");
 		expect(bridge.requests[1]!.locations).toEqual([]);
 	}
 });

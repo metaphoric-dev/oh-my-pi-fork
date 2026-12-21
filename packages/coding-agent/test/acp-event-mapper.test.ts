@@ -191,6 +191,45 @@ describe("ACP event mapper", () => {
 		expect(events.flatMap(event => map(event, { getToolArgs: () => args }))).toEqual([]);
 	});
 
+	it.each([
+		["[src/a.ts#ABCD]", "", "src/a.ts"],
+		[" https://example.org/doc", "", undefined],
+		[" local file ", "", " local file "],
+		["src/a.ts:1-20", "", undefined],
+		["src/a.ts:1-20", "[src/a.ts#XYZ]\n1:", undefined],
+		["archive.zip:member", "data", undefined],
+		["missing.sqlite:items:1", "{}", undefined],
+		["dir.sqlite:items:1", "{}", undefined],
+		["db.sqlite:items:1", "{}", undefined],
+		["text.sqlite:items:1", "{}", "text.sqlite:items:1"],
+		["literal:1-20", "", "literal:1-20"],
+		["urn:example:document", "", "urn:example:document"],
+	])("maps only navigable native write locations for %s (%#)", (target, content, expected) => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "acp-write-"));
+		try {
+			fs.mkdirSync(path.join(cwd, "dir.sqlite"));
+			fs.writeFileSync(path.join(cwd, "text.sqlite"), "text");
+			fs.writeFileSync(path.join(cwd, "db.sqlite"), "SQLite format 3\0");
+			if (process.platform !== "win32") fs.writeFileSync(path.join(cwd, "literal:1-20"), "");
+			if (process.platform === "win32" && target === "literal:1-20") return;
+			const args = { path: target, content };
+			for (const event of [start("write", args), progress("write", args, {})]) {
+				const update = one(event, { cwd });
+				expect(update.locations).toEqual(expected ? [{ path: path.resolve(cwd, expected) }] : undefined);
+				if (event.type === "tool_execution_start") expect(update.rawInput).toEqual({ path: target, content });
+			}
+		} finally {
+			fs.rmSync(cwd, { recursive: true });
+		}
+	});
+
+	it.skipIf(process.platform === "win32")("omits device locations throughout native writes", () => {
+		const args = { path: "/dev/null", content: "data" };
+		for (const event of [start("write", args), progress("write", args, {})]) {
+			expect(one(event, { cwd: "/" }).locations).toBeUndefined();
+		}
+	});
+
 	it("maps proc:// controls as execution and reads as resources, never editor file locations", () => {
 		expect(mapToolKind("write", { path: "proc://build-42/kill" })).toBe("execute");
 		for (const [toolName, args, kind] of [

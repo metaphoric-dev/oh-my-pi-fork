@@ -1,5 +1,5 @@
 import type { Database, SQLQueryBindings, Statement } from "bun:sqlite";
-import { formatBytes } from "@oh-my-pi/pi-utils";
+import { formatBytes, peekFileSync } from "@oh-my-pi/pi-utils";
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
 import { ToolError } from "./tool-errors";
 
@@ -7,6 +7,11 @@ const SQLITE_MAGIC = new TextEncoder().encode("SQLite format 3\0");
 
 export function looksLikeSqlite(bytes: Uint8Array): boolean {
 	return bytes.byteLength >= SQLITE_MAGIC.byteLength && SQLITE_MAGIC.every((byte, index) => bytes[index] === byte);
+}
+
+/** Synchronous editor projection, after the caller verifies this is a regular file. */
+export function isSqliteFileSync(absolutePath: string): boolean {
+	return peekFileSync(absolutePath, SQLITE_MAGIC.byteLength, looksLikeSqlite);
 }
 
 const SQLITE_PATH_PATTERN = /\.(?:sqlite3?|db3?)(?=(?::|\?|$))/gi;

@@ -24,13 +24,18 @@ function createSession(cwd: string): ToolSession {
 async function writeInChild(
 	target: string,
 	cwd: string,
+	swap?: { fifo: string; archive: string },
 ): Promise<{ code: number | null; signal: NodeJS.Signals | number | null; output: string }> {
 	const script = `
+		import * as fs from "node:fs";
 		import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 		import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
 		const tool = new WriteTool({ cwd: ${JSON.stringify(cwd)}, settings: Settings.isolated() });
 		try {
-			await tool.execute("special-write", { path: ${JSON.stringify(target)}, content: "blocked\\n" });
+			const swap = ${JSON.stringify(swap)};
+			await tool.execute("special-write", { path: ${JSON.stringify(target)}, content: "blocked\\n" }, undefined, () => {
+				if (swap) fs.renameSync(swap.fifo, swap.archive);
+			});
 			console.log("RESOLVED");
 		} catch (error) {
 			console.log(error instanceof Error ? error.message : String(error));
@@ -83,6 +88,19 @@ describe.skipIf(process.platform === "win32")("write on non-regular files", () =
 		expect(result.code).toBe(1);
 		expect(result.output).toContain("it is a FIFO");
 	}, 30_000);
+
+	it.each([false, true])(
+		"refuses a FIFO archive before reading members (swapped after resolution: %s)",
+		async swapped => {
+			const archive = path.join(testDir, "pipe.zip");
+			if (swapped) await Bun.write(archive, "placeholder");
+			else fs.renameSync(fifo, archive);
+			const result = await writeInChild(`${archive}:entry.txt`, testDir, swapped ? { fifo, archive } : undefined);
+			expect(result.signal).toBeNull();
+			expect(result.output).toContain("it is a FIFO");
+		},
+		30_000,
+	);
 
 	it("rejects a FIFO used as a SQLite database without sniffing its header", async () => {
 		const sqlitePath = path.join(testDir, "database.db");

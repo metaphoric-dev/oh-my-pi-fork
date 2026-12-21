@@ -13,6 +13,7 @@ import { extractUriScheme } from "../../internal-urls/parse";
 import type { SchemeSpec } from "../../internal-urls/types";
 import type { AgentSessionEvent } from "../../session/agent-session";
 import { resolveToCwd, splitPathAndSelPreferringLiteralSync } from "../../tools/path-utils";
+import { literalWriteLocation, normalizeWriteTarget } from "../../tools/write-target";
 import type { TodoStatus } from "../../tools/details/todo";
 import { canonicalizeMessage } from "../../session/transcript/thinking-display";
 
@@ -24,6 +25,7 @@ interface MessageProgress {
 export interface AcpEventMapperOptions {
 	getMessageId?: (message: unknown) => string | undefined;
 	getMessageProgress?: (message: unknown) => MessageProgress | undefined;
+	isBuiltInTool?: (name: string) => boolean;
 	getToolArgs?: (toolCallId: string) => unknown;
 	resolveImageData?: (data: string, mimeType: string | undefined) => string;
 	/**
@@ -143,8 +145,11 @@ function writeTargetSpec(toolName: string, args: unknown): SchemeSpec | undefine
 	const path = extractStringProperty<PathContainer>(args, "path");
 	if (!path) return undefined;
 	const router = InternalUrlRouter.instance();
-	const scheme = extractUriScheme(path);
-	return scheme && router.canHandle(path) ? router.spec(scheme) : undefined;
+	try {
+		return router.writeTarget(normalizeWriteTarget(path, router).path)?.spec;
+	} catch {
+		return undefined;
+	}
 }
 
 /** Peer-to-peer messages (coordination-scoped writes) stay off the external ACP session stream. */
@@ -152,7 +157,9 @@ function isInternalAgentMessageTool(toolName: string, args: unknown): boolean {
 	return writeTargetSpec(toolName, args)?.write?.scope === "coordination";
 }
 
-export function mapToolKind(toolName: string, args?: unknown): ToolKind {
+export function mapToolKind(toolName: string, args?: unknown, builtIn?: boolean): ToolKind {
+	if (toolName === "apply_patch" && builtIn) return "edit";
+	if (toolName === "write" && builtIn === false) return "other";
 	// A write to a device-backed URL (proc:// control) is an
 	// action, not a file change — "edit" would make ACP clients render it as a
 	// file modification to a nonexistent path (and auto-approve it under edit-tier policies). Reads
@@ -197,18 +204,21 @@ export function mapAgentSessionEventToAcpSessionUpdates(
 		case "message_end":
 			return mapAssistantMessageEnd(event, sessionId, options);
 		case "tool_execution_start": {
-			if (isInternalAgentMessageTool(event.toolName, event.args)) return [];
+			const builtIn = options.isBuiltInTool?.(event.toolName);
+			if (builtIn !== false && isInternalAgentMessageTool(event.toolName, event.args)) return [];
 			const update = buildToolCallStartUpdate({
 				toolCallId: event.toolCallId,
 				toolName: event.toolName,
 				args: event.args,
 				intent: event.intent,
+				builtIn,
 				cwd: options.cwd,
 			});
 			return [toSessionNotification(sessionId, update)];
 		}
 		case "tool_execution_update": {
-			if (isInternalAgentMessageTool(event.toolName, event.args)) return [];
+			const builtIn = options.isBuiltInTool?.(event.toolName);
+			if (builtIn !== false && isInternalAgentMessageTool(event.toolName, event.args)) return [];
 			const content = mergeToolUpdateContent(
 				buildToolStartContent(event.toolName, event.args),
 				extractToolCallContent(event.partialResult, options),
@@ -222,7 +232,7 @@ export function mapAgentSessionEventToAcpSessionUpdates(
 			if (content.length > 0) {
 				update.content = content;
 			}
-			const locations = extractToolLocations(event.args, options.cwd, event.toolName);
+			const locations = extractToolLocations(event.args, options.cwd, event.toolName, builtIn);
 			if (locations.length > 0) {
 				update.locations = locations;
 			}
@@ -230,7 +240,8 @@ export function mapAgentSessionEventToAcpSessionUpdates(
 		}
 		case "tool_execution_end": {
 			const args = getToolExecutionEndArgs(event, options);
-			if (isInternalAgentMessageTool(event.toolName, args)) return [];
+			const builtIn = options.isBuiltInTool?.(event.toolName);
+			if (builtIn !== false && isInternalAgentMessageTool(event.toolName, args)) return [];
 			const resultContent = [
 				...extractDiffToolCallContent(event.result),
 				...extractToolCallContent(event.result, options),
@@ -465,6 +476,7 @@ export function buildToolCallStartUpdate(input: {
 	intent?: string;
 	cwd?: string;
 	status?: "pending" | "completed";
+	builtIn?: boolean;
 }): SessionUpdate {
 	const intentLabel = resolveToolIntentLabel(input.args, input.intent);
 	const update: ToolCall & { sessionUpdate: "tool_call" } = {
@@ -472,7 +484,7 @@ export function buildToolCallStartUpdate(input: {
 		toolCallId: input.toolCallId,
 		name: input.toolName,
 		title: buildToolTitle(input.toolName, input.args, intentLabel),
-		kind: mapToolKind(input.toolName, input.args),
+		kind: mapToolKind(input.toolName, input.args, input.builtIn),
 		status: input.status ?? "pending",
 		rawInput: input.args,
 	};
@@ -484,7 +496,7 @@ export function buildToolCallStartUpdate(input: {
 	if (content.length > 0) {
 		update.content = content;
 	}
-	const locations = extractToolLocations(input.args, input.cwd, input.toolName);
+	const locations = extractToolLocations(input.args, input.cwd, input.toolName, input.builtIn);
 	if (locations.length > 0) {
 		update.locations = locations;
 	}
@@ -665,11 +677,17 @@ function readLocationBasePath(
 	return existingFileLocationPath(candidate, cwd);
 }
 
-function extractToolLocations(args: unknown, cwd?: string, toolName?: string): ToolCallLocation[] {
+function extractToolLocations(args: unknown, cwd?: string, toolName?: string, builtIn?: boolean): ToolCallLocation[] {
+	if (toolName === "write" && builtIn !== false) {
+		const raw = extractStringProperty<PathContainer>(args, "path");
+		const content = extractStringProperty<ContentArrayContainer>(args, "content") ?? "";
+		const path = raw && literalWriteLocation(raw, content, cwd);
+		return path ? [{ path }] : [];
+	}
 	const locations: ToolCallLocation[] = [];
 	const seen = new Set<string>();
 	const pushPath = (raw: string | undefined) => {
-		if (!raw || INTERNAL_URL_SUBJECT.test(raw)) return;
+		if (!raw || INTERNAL_URL_SUBJECT.test(raw) || (builtIn === false && extractUriScheme(raw.trim()))) return;
 		const path = toAcpLocationPath(raw, cwd);
 		if (seen.has(path)) return;
 		seen.add(path);

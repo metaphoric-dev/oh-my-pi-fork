@@ -25,7 +25,6 @@ import {
 	assertInMemorySize,
 	DEFAULT_ARCHIVE_LIMITS,
 	isWritableArchiveFormat,
-	parseArchivePathCandidates,
 	readArchiveEntries,
 	writeArchive,
 } from "@oh-my-pi/pi-utils/ar";
@@ -53,7 +52,15 @@ import { truncateForPrompt } from "./approval";
 import { earlierCalls, type FileTouchingTool, fileWriteOrder } from "./earlier-calls";
 import { approvalTargetKey } from "./approval-targets";
 import { assertEditableFile } from "./auto-generated-guard";
-import { recoverConflictUriPrefix } from "./conflict-detect";
+import {
+	archiveWriteCandidates,
+	assertRegularWriteTarget,
+	assertWriteTargetAddressable,
+	normalizeWriteTarget,
+	parseSqliteWriteTarget,
+	selectorListLength,
+	sqliteWriteCandidates,
+} from "./write-target";
 import { splitPathAndSel } from "./details/read";
 import type { WriteToolDetails } from "./details/write";
 import { docTopicsReadable } from "./doc-topics";
@@ -61,7 +68,7 @@ import { isReadTruncationNotice } from "./hashline-format";
 import { unwrapHashlineHeaderPath } from "./hashline-header-path";
 import { outputMeta } from "./output-meta";
 import { hasColumnTruncationClause, isColumnTruncationNotice } from "./output-meta-format";
-import { formatPathRelativeToCwd, probeLiteralPathExists, resolveToCwd, specialFileKind } from "./path-utils";
+import { formatPathRelativeToCwd, probeLiteralPathExists, resolveToCwd } from "./path-utils";
 import { enforcePlanModeWrite, resolvePlanPath } from "./plan-mode-guard";
 import { decodeUtf8Text } from "./read-format";
 import { routeReadThroughBridge } from "./read-summary";
@@ -70,7 +77,6 @@ import {
 	deleteRowByRowId,
 	insertRow,
 	isSqliteFile,
-	parseSqlitePathCandidates,
 	resolveTableRowLookup,
 	updateRowByKey,
 	updateRowByRowId,
@@ -81,22 +87,8 @@ import { maybeWriteSnapshotHeader, stripWriteContent } from "./write-content";
 
 const EXECUTABLE_NOTICE = "[Notice: Made executable via chmod +x]";
 const STRIPPED_NOTE = "Note: auto-stripped hashline display prefixes from content before writing.";
-const URI_LIKE_WRITE_PATH_RE = /^([a-z][a-z0-9+.-]*):\/{1,2}(.*)$/i;
 /** Bytes read per step while looking for a first line break past the binary sniff window. */
 const LINE_BREAK_SCAN_BYTES = 64 * 1024;
-
-/** Reject an unknown `scheme://` target (issue #6123) instead of creating a literal file by that name. */
-function assertWriteTargetAddressable(target: string, router: InternalUrlRouter): void {
-	const trimmed = target.trim();
-	if (path.win32.isAbsolute(trimmed) || router.canHandle(trimmed)) return;
-	const uriLike = trimmed.match(URI_LIKE_WRITE_PATH_RE);
-	if (!uriLike) return;
-	const scheme = uriLike[1]!.toLowerCase();
-	const suggestion = router.spec(scheme) ? ` Did you mean '${scheme}://${uriLike[2]}'?` : "";
-	throw new ToolError(
-		`Unknown URI-like write target '${trimmed}'.${suggestion} Prefix the path with './' to write it as a filesystem path.`,
-	);
-}
 
 /**
  * Refuse an empty write to a missing target ending in a read-tool selector (`src/foo.tsx:1-260:raw`,
@@ -123,12 +115,10 @@ async function assertNotEmptySelectorWrite(
  */
 async function assertNotReadSelectorMisfire(target: string, content: string, cwd: string): Promise<void> {
 	const isMissing = async () => (await probeLiteralPathExists(target, cwd)) === "missing";
-	const segments = target.split(";").map(segment => segment.trim());
-	const selectorList =
-		segments.length > 1 && segments.every(s => s.length > 0 && splitPathAndSel(s).sel !== undefined);
-	if (selectorList && (await isMissing())) {
+	const count = selectorListLength(target);
+	if (count && (await isMissing())) {
 		throw new ToolError(
-			`write target '${target}' is a semicolon-joined list of ${segments.length} read-tool selectors, not a filesystem path — refusing to create it. ` +
+			`write target '${target}' is a semicolon-joined list of ${count} read-tool selectors, not a filesystem path — refusing to create it. ` +
 				`write creates a single file; issue one read() per path to read these ranges (e.g. read({ path: "<one path>:<range>" })).`,
 		);
 	}
@@ -351,17 +341,6 @@ function normalizeArchiveWriteSubPath(rawPath: string): string {
 	return parts.join("/");
 }
 
-function parseSqliteWriteTarget(subPath: string, queryString: string): { table: string; key?: string } {
-	if (queryString.trim().length > 0) throw new ToolError("SQLite write paths do not support query parameters");
-	const normalized = subPath.replace(/^:+/, "").trim();
-	const separatorIndex = normalized.indexOf(":");
-	const table = separatorIndex === -1 ? normalized : normalized.slice(0, separatorIndex);
-	const key = separatorIndex === -1 ? undefined : normalized.slice(separatorIndex + 1);
-	if (!table) throw new ToolError("SQLite write path must target a table");
-	if (key?.length === 0) throw new ToolError("SQLite row writes require a non-empty row key");
-	return { table, key };
-}
-
 /** Insert (no key), update (key + JSON5 object), or delete (key + blank content) one row; returns the result line. */
 function writeSqliteRow(db: Database, table: string, key: string | undefined, content: string): string {
 	if (content.trim().length === 0) {
@@ -421,7 +400,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		let rewritten: string | undefined | null;
 		try {
 			const router = InternalUrlRouter.instance();
-			const target = recoverConflictUriPrefix(router.peelWriteSelector(unwrapHashlineHeaderPath(rawPath), "write"));
+			const target = normalizeWriteTarget(rawPath, router);
 			rewritten = router.rewrittenFile(target.path, this.session);
 		} catch {
 			return undefined;
@@ -472,7 +451,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 
 	/** First `archive:member` split whose archive exists as a file, else the last split as a new archive. */
 	async #resolveArchiveWritePath(writePath: string, signal?: AbortSignal): Promise<ResolvedArchiveWritePath | null> {
-		const candidates = parseArchivePathCandidates(writePath).filter(candidate => candidate.archivePath !== writePath);
+		const candidates = archiveWriteCandidates(writePath);
 		const last = candidates.at(-1);
 		if (!last) return null;
 		const fallback: ResolvedArchiveWritePath = {
@@ -485,6 +464,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			const absolutePath = await resolvePlanPath(this.session, archivePath, signal);
 			const stat = await statIfExists(absolutePath);
 			if (stat && !stat.isDirectory()) {
+				assertRegularWriteTarget(archivePath, stat);
 				return { absolutePath, archivePath, archiveSubPath: normalizeArchiveWriteSubPath(subPath), exists: true };
 			}
 		}
@@ -518,13 +498,14 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			async () => {
 				signal?.throwIfAborted();
 				// A second writer may have created the archive while this one waited.
-				const exists = resolved.exists || (await statIfExists(finalPath)) !== undefined;
+				const stat = await statIfExists(finalPath);
 				let entries: Map<string, ArchiveMemberContent> = new Map();
-				if (exists) {
+				if (stat) {
+					assertRegularWriteTarget(resolved.archivePath, stat);
 					try {
 						// A plain tar indexes lazily, so nothing upstream bounds its size; the
 						// rewrite holds every member in memory, so reject before reading any.
-						if (format === "tar") assertInMemorySize((await fs.stat(finalPath)).size, DEFAULT_ARCHIVE_LIMITS);
+						if (format === "tar") assertInMemorySize(stat.size, DEFAULT_ARCHIVE_LIMITS);
 						entries = await readArchiveEntries({ path: finalPath, format });
 					} catch (error) {
 						throw new ToolError(errorMessage(error));
@@ -559,7 +540,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 
 	/** First `db:table[:key]` split whose database is a SQLite file, else the last as missing; `null` if none. */
 	async #resolveSqliteWritePath(writePath: string, signal?: AbortSignal): Promise<ResolvedSqliteWritePath | null> {
-		const candidates = parseSqlitePathCandidates(writePath).filter(candidate => candidate.sqlitePath !== writePath);
+		const candidates = sqliteWriteCandidates(writePath);
 		const last = candidates.at(-1);
 		if (!last) return null;
 		const fallback: ResolvedSqliteWritePath = {
@@ -574,10 +555,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			const absolutePath = await resolvePlanPath(this.session, sqlitePath, signal);
 			const stat = await statIfExists(absolutePath);
 			if (!stat || stat.isDirectory()) continue;
-			const kind = specialFileKind(stat);
-			if (kind) {
-				throw new ToolError(`Cannot write '${sqlitePath}': it is a ${kind}, not a regular file or directory.`);
-			}
+			assertRegularWriteTarget(sqlitePath, stat);
 			if (await isSqliteFile(absolutePath)) return { absolutePath, sqlitePath, ...target, exists: true };
 			sawExistingNonSqlite = true;
 		}
@@ -625,7 +603,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		// Downstream decisions must see one target: unwrap a pasted `[path#TAG]` header, peel a read selector,
 		// and normalize `<file>:conflict://N` to its URL.
 		const router = InternalUrlRouter.instance();
-		const recovered = recoverConflictUriPrefix(router.peelWriteSelector(unwrapHashlineHeaderPath(rawPath), "write"));
+		const recovered = normalizeWriteTarget(rawPath, router);
 		const path = recovered.path;
 		const target = router.writeTarget(path);
 		const policy = target?.spec.write;
@@ -733,11 +711,8 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 			if (target && existing?.isDirectory()) {
 				throw new ToolError(`${target.url.protocol}// URL must resolve to a file: ${path}`);
 			}
-			const kind = existing && specialFileKind(existing);
-			if (kind) {
-				throw new ToolError(`Cannot write '${path}': it is a ${kind}, not a regular file or directory.`);
-			}
 			if (existing) {
+				assertRegularWriteTarget(path, existing);
 				// Overwriting a live SQLite database or `-shm` destroys it (issue #15586).
 				try {
 					assertNotHeldOpen(absolutePath);

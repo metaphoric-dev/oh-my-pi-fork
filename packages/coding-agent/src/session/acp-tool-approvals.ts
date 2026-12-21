@@ -75,8 +75,9 @@ export function createAcpToolApprovals(
 				const toolCallId = published ? call.toolCallId : `omp-side:${crypto.randomUUID()}`;
 				const ownCard = !published || call.replacedInput;
 				const label = call.tool.label || call.tool.name;
-				const locations = call.tool.approvalTargets
-					? extractPermissionLocations(call.args, call.cwd, call.tool.approvalTargets(call.args))
+				const targets = call.tool.approvalTargets?.(call.args);
+				const locations = targets
+					? extractPermissionLocations(call.args, call.cwd, targets)
 					: published && ownCard
 						? []
 						: undefined;
@@ -99,6 +100,10 @@ export function createAcpToolApprovals(
 							? {
 									title: call.sanitizeText?.(label) ?? label,
 									kind: "other",
+								}
+							: {}),
+						...(ownCard || (targets && locations && locations.length < targets.length)
+							? {
 									content: [{ type: "content", content: { type: "text", text: prompt.full } }],
 								}
 							: {}),

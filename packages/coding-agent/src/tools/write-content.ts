@@ -13,6 +13,11 @@ const LOOSE_HASHLINE_HEADER_RE = /^\s*\[[^#\r\n]+#[^ \t\r\n]*\]\s*$/;
  */
 const PLAIN_FIRST_ROW_RE = /^\n*(?:[^\S\n]|\u0085)*[^\s\u0085[>+*\-.…\p{Nd}]/u;
 
+/** Content guaranteed to survive hashline cleanup unchanged, even without session evidence. */
+export function isPlainWriteContent(content: string): boolean {
+	return PLAIN_FIRST_ROW_RE.test(content) && content.isWellFormed();
+}
+
 /** Stripped `lines` joined, or `undefined` when unchanged; rows are compared first so plain content is never re-joined. */
 function joinStrippedLines(lines: string[], text?: string): string | undefined {
 	const cleaned = stripHashlinePrefixes(lines);
@@ -61,7 +66,7 @@ export function stripWriteContent(
 ): { text: string; stripped: boolean } {
 	const unchanged = { text: content, stripped: false };
 	// Lone surrogates still take the native path: its UTF-8 round trip rewrites them.
-	if (!resolveFileDisplayMode(session).hashLines || (PLAIN_FIRST_ROW_RE.test(content) && content.isWellFormed())) {
+	if (!resolveFileDisplayMode(session).hashLines || isPlainWriteContent(content)) {
 		return unchanged;
 	}
 	const lines = content.split("\n");

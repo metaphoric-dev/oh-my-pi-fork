@@ -165,6 +165,7 @@ type ElicitationReply =
 	| ((req: CreateElicitationRequest) => Promise<CreateElicitationResponse>);
 
 class FakeAgentSession {
+	hasBuiltInTool = (name: string): boolean => name === "write" || name === "apply_patch";
 	sessionManager: SessionManager;
 	sessionId: string;
 	agent: { sessionId: string; waitForIdle: () => Promise<void> };
@@ -752,6 +753,42 @@ const modeIds = (harness: AgentHarness, from = 0) =>
 	updatesOf(harness, "current_mode_update", undefined, from).map(update => update.currentModeId);
 
 describe("ACP agent", () => {
+	it.each([
+		["write", false, "urn:example:document", "other"],
+		["publish", false, "urn:example:document", "other"],
+		["write", false, "proc://job/kill", "other"],
+		["write", false, "agent://peer", "other"],
+		["write", true, "urn:example:document", "edit"],
+		["publish", false, "C:/src/file.ts", "other"],
+		["write", true, "proc://job/kill", "execute"],
+		["apply_patch", true, undefined, "edit"],
+		["apply_patch", false, undefined, "other"],
+	] as const)("maps live %s by registered provenance (%#)", async (toolName, native, target, kind) => {
+		const { harness, sessionId, session } = await openSession();
+		session.hasBuiltInTool = () => native;
+		session.prompt = async () => {
+			const call = {
+				toolName,
+				toolCallId: "id",
+				args: target ? { path: target } : { input: "*** Begin Patch\n*** Delete File: a\n*** End Patch" },
+			};
+			session.emit({ type: "tool_execution_start", ...call });
+			session.emit({ type: "tool_execution_update", ...call, partialResult: { content: [], details: {} } });
+			session.finishTurn();
+			return true;
+		};
+		await promptText(harness, sessionId, "run");
+		const starts = updatesOf(harness, "tool_call");
+		expect(starts).toHaveLength(1);
+		expect(starts[0]).toMatchObject({ kind, toolCallId: "id" });
+		const locations =
+			target === "C:/src/file.ts" || (native && target === "urn:example:document")
+				? [{ path: path.resolve(harness.cwdA, target) }]
+				: undefined;
+		expect(starts[0]!.locations).toEqual(locations);
+		expect(updatesOf(harness, "tool_call_update")[0]!.locations).toEqual(locations);
+	});
+
 	it("reports only delivered tool starts during their owning turn", async () => {
 		const release = Promise.withResolvers<void>();
 		const started = Promise.withResolvers<void>();
