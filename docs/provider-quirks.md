@@ -1992,9 +1992,9 @@ Provider-specific overrides in `packages/catalog/src/compat/rules/providers/toge
 - **Catalog Source**: Models generated via `models.dev` descriptor using key `togetherai` mapping to provider `together` at `https://api.together.xyz/v1` (`packages/catalog/src/provider-models/openai-compat.ts`).
 - **Host Matching**: Listed in `packages/catalog/src/hosts.ts` matching host URL markers `api.together.xyz` and registered in `priority.ts` identity mapping.
 
-## Umans AI Coding Plan (`umans`)
+## Umans AI (`umans`)
 
-Umans AI Coding Plan is a proxy service for AI coding models, operating via the Anthropic Messages wire format ("Anthropic Messages") with its default base URL set to `https://api.code.umans.ai`.
+Umans AI bills per token for access to AI coding models. It uses the Anthropic Messages wire format and defaults to `https://api.code.umans.ai`.
 
 ### Special casings
 
