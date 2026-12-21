@@ -1,13 +1,15 @@
 /** @jsxImportSource @oh-my-pi/pi-tui */
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import type { TspPickerProps } from "@oh-my-pi/pi-wire";
 import type { UiEvent } from "@oh-my-pi/pi-tui";
+import { actionForKey } from "@oh-my-pi/pi-tui/term/widgets/picker";
+import { getKeybindings, KeybindingsManager, setKeybindings } from "../../../../src/config/keybindings/keybindings";
 import { fullscreenMenuView } from "../../../../src/modes/controllers/selector-views";
 import { nativeShell } from "../../../helpers/native-shell";
 import type { TranscriptEntryLike } from "../../../../src/session/transcript/transcript-entry";
 import type { CopyPickSource } from "../../../../src/modes/view-model/overlays/copy-selector";
 import { CopySelector } from "../../../../src/ui/overlays/pickers/copy-selector";
-import { type Driver, pickerSuite } from "./harness";
+import { type Driver, keyFromRaw, pickerSuite } from "./harness";
 
 const usage = {
 	input: 10,
@@ -91,7 +93,7 @@ function ev(
 }
 
 /** A native shell showing a CopySelector over `entries` in the `menu` fullscreen menu. */
-async function showCopy(menu: string, entries: TranscriptEntryLike[]) {
+async function showCopy(menu: string, entries: TranscriptEntryLike[], onCancel = noop) {
 	const ui = await nativeShell();
 	const picked: { content: string; source: CopyPickSource }[] = [];
 	ui.shell.overlays.show(() =>
@@ -100,7 +102,7 @@ async function showCopy(menu: string, entries: TranscriptEntryLike[]) {
 			<CopySelector
 				entries={entries}
 				onPick={(content, _label, source) => picked.push({ content, source })}
-				onCancel={noop}
+				onCancel={onCancel}
 			/>,
 		),
 	);
@@ -152,13 +154,34 @@ test("the native transcript picker previews the selected code block and hands of
 	send("activate", secondRow.id);
 	expect(contents()).toEqual([second]);
 	expect(picked[0]?.source.block?.language).toBe("py");
-
-	// Tern binds bar actions by keycap: Esc must back out of the blocks, not close the picker.
-	const back = picker().actions!.find(action => action.id === "back")!;
-	expect(back.keys).toContain("esc");
-	send("action", back.id);
-	expect(picker().items!.map(item => item.id)).toEqual(["turn", "other"]);
 });
+
+test.each([
+	{ key: "Escape", raw: "\x1b", bindings: {} },
+	{ key: "Ctrl+G", raw: "\x07", bindings: { "tui.select.cancel": "ctrl+g" } },
+] as const)(
+	"the native picker returns from blocks to turns on $key without picking or closing",
+	async ({ raw, bindings }) => {
+		const previous = getKeybindings();
+		try {
+			setKeybindings(KeybindingsManager.inMemory(bindings));
+			const onCancel = mock(noop);
+			await using copy = await showCopy("copy", BASIC, onCancel);
+			const { picker, send, picked } = copy;
+			send("activate", "u2");
+			send("action", "blocks");
+			expect(picker().selected).not.toBe("u2");
+			const action = actionForKey(picker().actions, keyFromRaw(raw));
+			expect(action?.id).toBe("back");
+			send("action", action!.id);
+			expect(picker().selected).toBe("u2");
+			expect(picked).toEqual([]);
+			expect(onCancel).not.toHaveBeenCalled();
+		} finally {
+			setKeybindings(previous);
+		}
+	},
+);
 
 test("activating a turn without blocks accepts it at once", async () => {
 	await using copy = await showCopy("annotate", [

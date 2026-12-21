@@ -580,9 +580,7 @@ export function CopySelector(props: CopySelectorProps): JSXNode {
 		if (at === undefined && blocks.length > 0) out.push(pickerAction("blocks", "Blocks", "right"));
 		if (focused?.href && props.onOpen) out.push(pickerAction("open-link", "Open link", "o"));
 		if (at === undefined && truncated()) out.push(pickerAction("earlier", "Earlier turns", "a"));
-		out.push(
-			at !== undefined ? pickerAction("back", "Back", ["left", ...cancelKbd()], { end: true }) : closeAction(),
-		);
+		out.push(at !== undefined ? pickerAction("back", "Back", cancelKbd(), { end: true }) : closeAction());
 		return out;
 	};
 
