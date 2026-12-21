@@ -79,17 +79,22 @@ export function isSkillListed(skill: Skill, hidden: ReadonlySet<string> | undefi
 }
 
 /**
- * Filters `skills` by an agent definition's `skills` allowlist. Undefined keeps every skill; otherwise a skill is
- * kept when its name matches any entry as a `Bun.Glob` pattern (the `skills.includeSkills` rule, so an exact name
- * matches itself). An empty allowlist keeps none.
+ * Filters skills by an agent's allowlist. Each entry selects an exact loaded name if present,
+ * otherwise it matches as a glob. Undefined keeps every skill and an empty allowlist keeps none.
  */
 export function filterSkillsByAllowlist<T extends readonly Skill[]>(
 	skills: T,
 	allowlist: readonly string[] | undefined,
 ): T | Skill[] {
 	if (allowlist === undefined) return skills;
-	const patterns = allowlist.map(pattern => new Bun.Glob(pattern));
-	return skills.filter(skill => patterns.some(pattern => pattern.match(skill.name)));
+	const names = new Set(skills.map(skill => skill.name));
+	const exact = new Set<string>();
+	const patterns: Bun.Glob[] = [];
+	for (const entry of allowlist) {
+		if (names.has(entry)) exact.add(entry);
+		else patterns.push(new Bun.Glob(entry));
+	}
+	return skills.filter(skill => exact.has(skill.name) || patterns.some(pattern => pattern.match(skill.name)));
 }
 
 /**

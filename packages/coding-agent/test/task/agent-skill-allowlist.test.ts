@@ -9,6 +9,8 @@ import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { runEvalAgent } from "@oh-my-pi/pi-coding-agent/eval/agent-bridge";
 import type { Skill } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
+import { parseInternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
+import { SkillProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls/skill-protocol";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { extractSessionInit } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { runStructuredSubagent } from "@oh-my-pi/pi-coding-agent/task/structured-subagent";
@@ -21,7 +23,7 @@ import { mockDiscovery, quietWorkerSettings, useMockWorkspace } from "../helpers
 const workspace = useMockWorkspace("omp-agent-skill-allowlist-", "test/agent-skill-allowlist");
 
 /** The parent session's skills, in its listing order. */
-const SKILL_NAMES = ["alpha", "beta", "review-code", "review-docs"];
+const SKILL_NAMES = ["alpha", "beta", "review-code", "review-docs", "lint[py]", "lintp"];
 
 function agent(name: string, fields: Partial<AgentDefinition> = {}): AgentDefinition {
 	return {
@@ -38,6 +40,8 @@ const AGENTS = [
 	agent("inherits"),
 	agent("no-skills", { skills: [] }),
 	agent("some-skills", { skills: ["alpha", "review-*"] }),
+	agent("literal", { skills: ["lint[py]"] }),
+	agent("bracket-glob", { skills: ["lint[px]"] }),
 	agent("autoloads", { skills: [], autoloadSkills: ["beta"] }),
 ];
 
@@ -180,6 +184,22 @@ it.each([
 	},
 	60_000,
 );
+
+it("limits the prompt and skill:// to a literal bracketed name unless the entry has no exact match", async () => {
+	const parent = await skillParent();
+	try {
+		const request = await spawnTask(parent, "literal", "Literal");
+		const { skills } = localSession(AgentRegistry.global().get("Literal")?.session);
+		expect(request?.listed).toEqual(["lint[py]"]);
+		expect(skills.map(skill => skill.name)).toEqual(["lint[py]"]);
+		const resolved = await new SkillProtocolHandler().resolve(parseInternalUrl("skill://lint[py]")!, { skills });
+		expect(resolved.content).toContain("lint[py]-body");
+		const glob = await spawnTask(parent, "bracket-glob", "BracketGlob");
+		expect(glob?.listed).toEqual(["lintp"]);
+	} finally {
+		await parent.close();
+	}
+}, 60_000);
 
 // If this regresses, an agent that autoloads a skill its allowlist leaves out loses that skill's body, lists the skill
 // in its prompt anyway, or cannot resolve the skill's own `skill://` resources.
