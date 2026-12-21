@@ -353,16 +353,11 @@ export class GlobTool implements AgentTool<typeof findSchema, GlobToolDetails> {
 			): AgentToolResult<GlobToolDetails> => {
 				const notice = opts?.notice;
 				const forceTruncated = opts?.forceTruncated ?? false;
+				const listLimit = applyListLimit(files, { limit: effectiveLimit });
+				const limited = listLimit.items;
+				const limitMeta = listLimit.meta;
+				let rawOutput: string;
 				if (files.length === 0) {
-					const details: GlobToolDetails = {
-						scopePath,
-						fileCount: 0,
-						files: [],
-						truncated: forceTruncated,
-						timedOut: opts?.timedOut || undefined,
-						cwd: this.session.cwd,
-						missingPaths: missingPaths.length > 0 ? missingPaths : undefined,
-					};
 					// A timed-out empty result is an incomplete scan, not a verified
 					// absence — never emit the definitive "No files found" claim next
 					// to a timeout notice (the two statements contradict each other).
@@ -370,19 +365,14 @@ export class GlobTool implements AgentTool<typeof findSchema, GlobToolDetails> {
 					if (splitNote) parts.push(splitNote);
 					if (notice) parts.push(notice);
 					if (missingPathsNote) parts.push(missingPathsNote);
-					// Zero results is useless regardless of notices: the follow-up
-					// call has already corrected course by the time compaction runs.
-					return toolResult(details).text(parts.join("\n")).useless().done();
+					rawOutput = parts.join("\n");
+				} else {
+					const baseOutput = formatGroupedPaths(limited);
+					const trailingNotes: string[] = [];
+					if (notice) trailingNotes.push(notice);
+					if (missingPathsNote) trailingNotes.push(missingPathsNote);
+					rawOutput = trailingNotes.length > 0 ? `${baseOutput}\n\n${trailingNotes.join("\n")}` : baseOutput;
 				}
-
-				const listLimit = applyListLimit(files, { limit: effectiveLimit });
-				const limited = listLimit.items;
-				const limitMeta = listLimit.meta;
-				const baseOutput = formatGroupedPaths(limited);
-				const trailingNotes: string[] = [];
-				if (notice) trailingNotes.push(notice);
-				if (missingPathsNote) trailingNotes.push(missingPathsNote);
-				const rawOutput = trailingNotes.length > 0 ? `${baseOutput}\n\n${trailingNotes.join("\n")}` : baseOutput;
 				const truncation = truncateHead(rawOutput, { maxLines: Number.MAX_SAFE_INTEGER });
 
 				const details: GlobToolDetails = {
@@ -416,6 +406,8 @@ export class GlobTool implements AgentTool<typeof findSchema, GlobToolDetails> {
 					resultBuilder.truncation(truncation, { direction: "head" });
 				}
 
+				// Zero results are useless for compaction even when they include notices.
+				resultBuilder.useless(files.length === 0);
 				return resultBuilder.done();
 			};
 

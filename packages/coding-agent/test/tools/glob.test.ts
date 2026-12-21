@@ -245,6 +245,22 @@ describe("GlobTool hard-cap limit notice", () => {
 		});
 	}
 
+	test.each([1, 300])("bounds empty glob output with %i missing roots", async count => {
+		const missing = Array.from({ length: count }, (_, i) => `missing-${i}-${"界".repeat(60)}`);
+		const result = await globToolWith([]).execute("glob-empty", { path: [".", ...missing].join(";") });
+		expect(Buffer.byteLength(textOf(result))).toBeLessThanOrEqual(50 * 1024);
+		expect(result.useless).toBe(true);
+		expect(result.details?.missingPaths).toEqual(missing);
+		expect(result.details?.truncated).toBe(count > 1);
+		if (count === 1) {
+			expect(textOf(result)).toContain(missing[0]);
+			expect(result.details?.meta?.truncation).toBeUndefined();
+		} else {
+			expect(result.details?.truncation?.truncatedBy).toBe("bytes");
+			expect(result.details?.meta?.truncation?.direction).toBe("head");
+		}
+	});
+
 	const limitNotice = (result: AgentToolResult<GlobToolDetails>) => formatOutputNotice(result.details?.meta);
 
 	/** A clamp report naming the requested 400 and the effective 200, in that order. */
