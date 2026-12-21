@@ -1,4 +1,4 @@
-import { parseJsonWithRepair } from "@oh-my-pi/pi-utils";
+import { isRecord, parseJsonWithRepair } from "@oh-my-pi/pi-utils";
 import type { ToolCall } from "../types";
 
 /** Final arguments must not reuse the streaming parser's auto-closed preview. */
@@ -6,7 +6,9 @@ export function parseToolCallArguments(json: string | undefined): ToolCall["argu
 	// Some providers omit arguments entirely for zero-argument tools.
 	if (!json?.trim()) return {};
 	try {
-		return parseJsonWithRepair<ToolCall["arguments"]>(json);
+		const parsed = parseJsonWithRepair<unknown>(json);
+		if (!isRecord(parsed)) return invalidToolCallArguments(json, "Tool arguments must be a JSON object");
+		return parsed;
 	} catch (error) {
 		return invalidToolCallArguments(json, error);
 	}
