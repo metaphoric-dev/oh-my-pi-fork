@@ -54,7 +54,7 @@ import {
 	startupSessionModelPreset,
 	unsavedModelPresetWarning,
 } from "./config/model-presets";
-import { formatModelSelectorValue, MAX_THINKING_SUFFIX_OPTIONS, splitThinkingSuffix } from "./config/model-selector";
+import { formatModelSelectorValue, splitThinkingSuffix } from "./config/model-selector";
 import { registerDebugSignal } from "./debug/debug-request";
 import { sanitizeDisplayWarnings } from "./utils/render-utils";
 import {
@@ -1527,11 +1527,11 @@ async function promptFileArg(value: string | undefined): Promise<string | undefi
 
 /**
  * A missed `--model` defers to post-extension resolution unless it ends in a
- * thinking suffix (`id:high`). A colon that is part of the id (`auto:eea`,
- * `org/model:tag`) does not block it: an extension may register that id.
+ * strict thinking suffix (`id:high`). Extensions may register literal ids
+ * ending in `:max` or `:auto`, so resolve those aliases after registration.
  */
 function thinkingSuffixBlocksDeferral(selector: string): boolean {
-	return selector.includes(":") && splitThinkingSuffix(selector, -1, MAX_THINKING_SUFFIX_OPTIONS).level !== undefined;
+	return splitThinkingSuffix(selector).level !== undefined;
 }
 
 /**
@@ -1648,6 +1648,8 @@ export async function buildSessionOptions(
 			// Extensions may register an earlier configured role candidate.
 			options.modelPattern = selector;
 		} else if (resolved.error) {
+			// An unknown id has no catalog row from which the resolver can identify a disabled provider.
+			if (provider && disabledProviders.has(provider)) exitWithError(`Provider "${provider}" is disabled.`);
 			if (
 				parsed.provider &&
 				!thinkingSuffixBlocksDeferral(selector) &&

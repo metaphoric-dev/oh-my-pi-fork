@@ -2,11 +2,13 @@ import { afterAll, afterEach, describe, expect, test, vi } from "bun:test";
 import * as path from "node:path";
 import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { buildSessionOptions } from "@oh-my-pi/pi-coding-agent/main";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
+import { testModel } from "./helpers/t-model-3";
 
 // An id the startup catalog lacks may still come from an extension or account discovery, so
 // `--provider p --model id` defers like `--model p/id` instead of exiting before either has run.
@@ -60,12 +62,12 @@ describe("--model with a colon in a model id the startup catalog lacks", () => {
 	});
 	afterEach(() => vi.restoreAllMocks());
 
-	function build(args: string[]) {
+	function build(args: string[], settings = Settings.isolated()) {
 		vi.spyOn(process, "exit").mockImplementation((code?: number | string | null) => {
 			throw new Error(`buildSessionOptions exited with ${code}`);
 		});
 		vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-		return buildSessionOptions(parseArgs(args), [], SessionManager.inMemory(), modelRegistry, Settings.isolated());
+		return buildSessionOptions(parseArgs(args), [], SessionManager.inMemory(), modelRegistry, settings);
 	}
 
 	test("defers an extension provider's id with a colon", async () => {
@@ -78,6 +80,25 @@ describe("--model with a colon in a model id the startup catalog lacks", () => {
 		vi.spyOn(modelRegistry, "hasProvider").mockImplementation(id => id === "proxy" || hasProvider(id));
 		const options = await build(["--provider", "proxy", "--model", "auto:eea"]);
 		expect(options.modelPattern).toBe("proxy/auto:eea");
+	});
+
+	for (const id of ["glm-4.7:max", "router:auto"]) {
+		test.each([
+			["ext-gateway", ["--model", `ext-gateway/${id}`]],
+			["anthropic", ["--provider", "anthropic", "--model", id]],
+		])(`resolves the literal %s/${id} over its base model after extension loading`, async (provider, args) => {
+			const { modelPattern } = await build(args);
+			expect(modelPattern).toBe(`${provider}/${id}`);
+			if (typeof modelPattern !== "string") throw new Error("Expected a deferred selector");
+			const base = testModel({ provider, id: id.split(":")[0] });
+			const literal = testModel({ provider, id });
+			expect(parseModelPattern(modelPattern, [base, literal]).model).toBe(literal);
+		});
+	}
+
+	test("rejects a disabled provider before deferring an ambiguous suffix", async () => {
+		const settings = Settings.isolated({ disabledProviders: ["anthropic"] });
+		await expect(build(["--model", "anthropic/router:auto"], settings)).rejects.toThrow("exited with 1");
 	});
 
 	test("still fails at once on an unknown id with a thinking suffix", async () => {
