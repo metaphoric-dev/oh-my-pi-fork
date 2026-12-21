@@ -272,11 +272,19 @@ export class RpcGoalController {
 		// Only a `goal` the controller added belongs to goal mode. A `goal` the host
 		// enabled beforehand stays enabled when the goal ends.
 		const enabledTools = this.#session.getEnabledToolNames();
+		const resuming = this.#session.getGoalModeState()?.goal.status === "paused";
 		const state = await start();
-		this.#goalToolAddedByMode = !enabledTools.includes("goal");
-		await this.#session.setActiveToolsByName([...new Set([...enabledTools, "goal"])], {
-			modeSwitch: this.#goalToolAddedByMode,
-		});
+		const added = !enabledTools.includes("goal");
+		try {
+			await this.#session.setActiveToolsByName([...new Set([...enabledTools, "goal"])], { modeSwitch: added });
+		} catch (error) {
+			// A refresh can reject after applying the roster. Undo both it and the journaled start.
+			await this.#session.setActiveToolsByName(enabledTools).catch(reportControllerError);
+			const runtime = this.#session.goalRuntime;
+			await (resuming ? runtime.pauseGoal() : runtime.dropGoal()).catch(reportControllerError);
+			throw error;
+		}
+		this.#goalToolAddedByMode ||= added;
 		this.#session.setGoalModeState(state);
 		this.#resetContinuation();
 		if (this.#session.isStreaming) {

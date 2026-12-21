@@ -13,6 +13,7 @@ import { resolveLocalUrlToPath } from "@oh-my-pi/pi-coding-agent/internal-urls";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
+import { RpcGoalController } from "@oh-my-pi/pi-coding-agent/modes/rpc/rpc-goal";
 import { type AgentSession, SessionBusyError } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
@@ -286,6 +287,34 @@ describe("ctx.sessionModes in the interactive TUI", () => {
 		await mode.handleGoalModeCommand("budget 900");
 		expect(changed(await chained.promise)).toBe(true);
 		expect(modes.getState().goal.status).toBe("paused");
+	});
+
+	it.each(["create", "resume"] as const)("rolls back RPC goal %s after a partial tool refresh", async op => {
+		const { session } = await createSession(() => {});
+		const rpc = new RpcGoalController(session);
+		session.subscribe(event => rpc.observe(event));
+		const command = { op, objective: "retry" };
+		if (op === "resume") {
+			await rpc.handle({ ...command, op: "create" });
+			await rpc.handle({ op: "pause" });
+		}
+		const previous = await rpc.handle({ op: "get" });
+		const tools = session.getEnabledToolNames();
+		const activate = session.setActiveToolsByName.bind(session);
+		vi.spyOn(session, "setActiveToolsByName").mockImplementationOnce(async (...args) => {
+			await activate(...args);
+			throw new Error("refresh failed");
+		});
+		await expect(rpc.handle(command)).rejects.toThrow("refresh failed");
+		expect(session.getEnabledToolNames()).toEqual(tools);
+		expect((await rpc.handle({ op: "get" })).goal?.status).toBe(previous.goal?.status);
+		await rpc.reconcile({ preserveActiveGoal: true });
+		const restored = await rpc.handle({ op: "get" });
+		expect(restored.goal?.id).toBe(previous.goal?.id);
+		expect(restored.goal?.status).toBe(previous.goal?.status);
+		expect((await rpc.handle(command)).goal?.status).toBe("active");
+		await rpc.handle({ op: "drop" });
+		expect(session.getEnabledToolNames()).toEqual(tools);
 	});
 
 	it("keeps the slash commands' conflicts, reports repeats as unchanged, and emits nothing for them", async () => {
