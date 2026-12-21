@@ -1135,6 +1135,75 @@ describe("advisor", () => {
 			expect(h.sent(1)).toContain("fix");
 		});
 
+		it.each(["maintenance", "prompt"])("reviews a quick fix with its handoff while %s unwinds", async phase => {
+			const maintenance = heldMaintenance();
+			const prompt = heldPrompt();
+			const h = advisorHarness({
+				messages: ["handoff"],
+				host: phase === "maintenance" ? { maintainContext: maintenance.maintainContext } : {},
+				prompt: phase === "prompt" ? prompt.prompt : undefined,
+			});
+			h.turn();
+			await (phase === "maintenance" ? maintenance.started : prompt.started);
+			expect(h.runtime.supersede()).toBe(true);
+			h.turn("quick fix");
+			maintenance.release(false);
+			prompt.release();
+			await settleUntil(() => h.runtime.backlog === 0);
+			expect(h.inputs).toHaveLength(phase === "prompt" ? 2 : 1);
+			expect(h.sent().match(/handoff|quick fix/g)).toEqual(["handoff", "quick fix"]);
+		});
+
+		it.each(["refusal", "quota"])("supersedes %s fallback before it can retry a stale handoff", async failure => {
+			const gate = heldPrompt();
+			const signals: AbortSignal[] = [];
+			const host: Partial<AdvisorRuntimeHost> = {
+				onTurnError: async (_error, _failed, signal) => {
+					signals.push(signal);
+					await gate.prompt();
+					return true;
+				},
+			};
+			const h =
+				failure === "refusal"
+					? refusingAdvisor(h => h.inputs.length === 1, "cyber", { messages: ["handoff"], host })
+					: quotaAdvisor(call => (call === 1 ? QUOTA_ERROR : undefined), host).h;
+			h.turn();
+			await gate.started;
+			const cancelled = h.runtime.supersede();
+			gate.release();
+			await settleUntil(() => h.runtime.backlog === 0);
+			expect(h.inputs).toHaveLength(1);
+			expect(cancelled).toBe(true);
+			expect(signals[0]?.aborted).toBe(true);
+			h.turn("quick fix");
+			await settleUntil(() => h.runtime.backlog === 0);
+			expect(h.inputs).toHaveLength(2);
+			expect(h.sent().match(/handoff|quota-turn|quick fix/g)).toEqual([
+				failure === "refusal" ? "handoff" : "quota-turn",
+				"quick fix",
+			]);
+		});
+
+		it("discards a superseded prompt when reset precedes abort completion", async () => {
+			const gate = heldPrompt();
+			const h = advisorHarness({ messages: ["old handoff"], stateful: true, prompt: gate.prompt });
+			h.turn();
+			await gate.started;
+			h.runtime.supersede();
+			h.runtime.reset();
+			h.agent.state.messages.push(user("new session context"));
+			gate.release();
+			h.messages.length = 0;
+			await h.review("fresh work");
+			expect(h.runtime.backlog).toBe(0);
+			expect(h.rollbacks).toEqual([]);
+			expect(h.inputs).toHaveLength(2);
+			expect(h.sent()).toContain("fresh work");
+			expect(h.sent()).not.toContain("old handoff");
+			expect(h.runtime.releaseHeld()).toBeUndefined();
+		});
+
 		it("sends the batch when context maintenance fails, without advisor custom messages", async () => {
 			const h = advisorHarness({
 				messages: ["hello", custom("advisor", "advisor note", { display: true, timestamp: 2 })],

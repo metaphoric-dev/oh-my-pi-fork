@@ -323,10 +323,8 @@ export class AdvisorRuntime {
 	#busy = false;
 	#sessionTransitionPaused = false;
 	#promptInFlight: Promise<void> | undefined;
-	/** True while the drain awaits batch collection (context maintenance). */
-	#collecting = false;
-	/** Set by {@link supersede} for the batch collecting or in flight: it is held, not reviewed. */
-	#superseded = false;
+	/** The drain owns these deltas through collection, prompting and provider recovery. */
+	#unresolved: PendingDelta[] | undefined;
 	#iterationAbort: AbortController | undefined;
 	#backlog = 0;
 	#consecutiveFailures = 0;
@@ -505,36 +503,31 @@ export class AdvisorRuntime {
 	 * Returns whether a review was cancelled.
 	 */
 	supersede(keepInFlight = false): boolean {
-		const inFlight = !keepInFlight && (this.#collecting || this.#promptInFlight !== undefined);
-		if (!inFlight && this.#pending.length === 0) return false;
-		this.#backlog = Math.max(0, this.#backlog - this.#pending.reduce((sum, delta) => sum + delta.turns, 0));
+		const active = keepInFlight ? undefined : this.#unresolved;
+		if (!active && this.#pending.length === 0) return false;
+		// Transfer ownership before aborting: the next dispatch may precede prompt unwind.
+		const cancelled = active ? [...active, ...this.#pending] : this.#pending;
+		this.#backlog = Math.max(0, this.#backlog - cancelled.reduce((sum, delta) => sum + delta.turns, 0));
 		this.#held = [
-			...this.#pending.map(delta => ({ ...delta, turns: 1, overflowRecovery: undefined })),
+			...cancelled.map(delta => ({
+				...delta,
+				rawMessages: delta.rawMessages.map(message => ({ ...message })),
+				turns: 1,
+				overflowRecovery: undefined,
+			})),
 			...this.#held,
 		];
 		this.#pending = [];
-		if (inFlight) {
-			this.#superseded = true;
+		if (active) {
+			this.#unresolved = undefined;
+			this.#refusalModelsTried.clear();
+			this.#iterationAbort?.abort("advisor review superseded");
 			try {
 				this.agent.abort("advisor review superseded");
 			} catch {}
 		}
 		this.#notifyWaiters();
 		return true;
-	}
-
-	/** Hold a superseded batch ahead of everything captured after it. */
-	#holdSuperseded(text: string, rawMessages: AgentMessage[], turns: number, wip: boolean): void {
-		this.#superseded = false;
-		this.#backlog = Math.max(0, this.#backlog - turns);
-		this.#held.unshift({
-			text,
-			rawMessages: rawMessages.map(message => ({ ...message })),
-			renderRevision: this.#renderRevision,
-			turns: 1,
-			wip,
-		});
-		this.#notifyWaiters();
 	}
 
 	/**
@@ -652,6 +645,7 @@ export class AdvisorRuntime {
 		this.#iterationAbort?.abort("advisor disposed");
 		this.disposed = true;
 		this.#epoch++;
+		this.#unresolved = undefined;
 		this.#clearQuotaRecoveryWatcher();
 		this.#pending = [];
 		this.#held = [];
@@ -695,6 +689,7 @@ export class AdvisorRuntime {
 		}
 		this.#lastCount = 0;
 		this.#deliveredPrefix = [];
+		this.#unresolved = undefined;
 		this.#pending = [];
 		this.#held = [];
 		this.#consecutiveFailures = 0;
@@ -1217,7 +1212,7 @@ export class AdvisorRuntime {
 	 * are left for the next drain iteration. Overflow-recovery batches skip
 	 * coalescing entirely: they retry exactly the bounded batch that overflowed.
 	 *
-	 * Returns `null` when the epoch was invalidated — caller should `continue`.
+	 * Returns `null` when the batch was superseded or the epoch was invalidated — caller should `continue`.
 	 */
 	async #collectAndMaintainBatch(
 		epoch: number,
@@ -1267,6 +1262,8 @@ export class AdvisorRuntime {
 					batchText = obfuscator.stripUnsafeFriendlyPlaceholderPrefixes(batchText, this.#advisorRegexSecretValues);
 				}
 
+				// A superseded collection must leave the next dispatch in the queue.
+				if (!this.#unresolved) return null;
 				if (shouldResetContext) {
 					// Once coalescing has begun (round > 0), deltas that arrived during
 					// this await are part of the coalescing window: tally them so
@@ -1439,30 +1436,22 @@ export class AdvisorRuntime {
 					delta.renderRevision = this.#renderRevision;
 				}
 				const recoveringOverflow = popped.some(delta => delta.overflowRecovery === true);
-				this.#superseded = false;
-				this.#collecting = true;
+				this.#unresolved = popped;
 				const result = await this.#collectAndMaintainBatch(
 					epoch,
 					popped,
 					recoveringOverflow,
 					iterationAbort.signal,
 				);
-				this.#collecting = false;
 
-				// Epoch was invalidated during batch collection; restart the loop.
-				if (result === null) continue;
-				if (this.#sessionTransitionPaused) {
+				if (this.#epoch !== epoch || result === null) continue;
+				if (!this.#unresolved || this.#sessionTransitionPaused) {
 					this.#restoreSeenContextInFlight();
-					this.#pending.unshift(...popped);
+					if (this.#unresolved) this.#pending.unshift(...popped);
 					continue;
 				}
 
 				const { batchText, rawMessages, preparedMessages, finalTurns, wip, resetContext } = result;
-				if (this.#superseded) {
-					this.#restoreSeenContextInFlight();
-					this.#holdSuperseded(batchText, rawMessages, finalTurns, wip);
-					continue;
-				}
 				// The single-block text is only needed when the multi-message split
 				// cannot be used or a failed turn requeues the batch, so render it on
 				// first use (with the thinking policy this batch was prepared under).
@@ -1520,7 +1509,8 @@ export class AdvisorRuntime {
 					// Agent.#runLoop catches provider/stream failures internally and
 					// resolves prompt() cleanly with stopReason: "error". Treat that
 					// as a failed turn so endpoint rejections trip the retry path.
-					if (this.#superseded) throw new Error("advisor review superseded");
+					if (this.#epoch !== epoch) continue;
+					if (!this.#unresolved) throw new Error("advisor review superseded");
 					const promptError = this.agent.state.error;
 					if (promptError) throw new Error(promptError);
 					// A content-less stop is a deliberate silent review — the documented
@@ -1531,6 +1521,7 @@ export class AdvisorRuntime {
 					const turnError = getAdvisorTurnError(this.agent.state.messages.slice(reviewStart()));
 					if (turnError) throw turnError;
 					success = true;
+					this.#unresolved = undefined;
 					this.#seenContextInFlight = undefined;
 					this.#hasReviewed = true;
 					this.#failing = false;
@@ -1547,19 +1538,12 @@ export class AdvisorRuntime {
 						}
 					}
 				} catch (err) {
-					if (this.#sessionTransitionPaused) {
-						this.#rollbackFailedTurn(reviewStart());
-						this.#pending.unshift(...popped);
-						continue;
-					}
-					if (this.#superseded) {
-						this.#rollbackFailedTurn(reviewStart());
-						this.#holdSuperseded(batchText, rawMessages, finalTurns, wip);
-						continue;
-					}
-					// reset()/dispose() aborts the in-flight prompt; treat it as a
-					// reset, not a transient failure — drop the stale batch.
 					if (this.#epoch !== epoch) continue;
+					if (!this.#unresolved || this.#sessionTransitionPaused) {
+						this.#rollbackFailedTurn(reviewStart());
+						if (this.#unresolved) this.#pending.unshift(...popped);
+						continue;
+					}
 					// Release any parked primary-agent waiters IMMEDIATELY — before
 					// the async onTurnError hook or any retry sleep — and refuse new
 					// parks until a turn succeeds. A failing advisor must never hold
@@ -1639,7 +1623,8 @@ export class AdvisorRuntime {
 						} catch (hookErr) {
 							logger.debug("advisor onTurnError hook failed after refusal", { err: String(hookErr) });
 						}
-						if (this.#epoch !== epoch) continue;
+						if (this.#epoch !== epoch || !this.#unresolved) continue;
+						this.#unresolved = undefined;
 						if (this.#sessionTransitionPaused) {
 							this.#pending.unshift(...popped);
 							continue;
@@ -1678,6 +1663,8 @@ export class AdvisorRuntime {
 					} catch (hookErr) {
 						logger.debug("advisor onTurnError hook failed", { err: String(hookErr) });
 					}
+					if (this.#epoch !== epoch || !this.#unresolved) continue;
+					this.#unresolved = undefined;
 					if (this.#sessionTransitionPaused) {
 						this.#pending.unshift(...popped);
 						continue;
@@ -1704,8 +1691,6 @@ export class AdvisorRuntime {
 						if (rePrime) this.onTurnEnd(rePrime);
 						continue;
 					}
-					// Epoch guard after the async error hook.
-					if (this.#epoch !== epoch) continue;
 					if (recovered) {
 						this.#consecutiveFailures = 0;
 						this.#failureNotified = false;
@@ -1833,7 +1818,7 @@ export class AdvisorRuntime {
 		} finally {
 			this.#iterationAbort = undefined;
 			this.#busy = false;
-			this.#collecting = false;
+			this.#unresolved = undefined;
 			// Notify on EVERY path that lands the runtime in the yielded state —
 			// not just an empty backlog. The quota branch requeues the failed
 			// batch (backlog/pending stay non-empty) yet `yielded` is true via
