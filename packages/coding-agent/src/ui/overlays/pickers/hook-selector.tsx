@@ -95,6 +95,8 @@ export interface HookSelectorProps {
 	onTimeout?(): void;
 	onTimeoutStart?(): void;
 	onTimeoutReset?(): void;
+	/** Report input even when a mirrored dialog owns the countdown elsewhere. */
+	onActivity?(): void;
 	/** The clock the countdown runs on (default `Date.now`). */
 	now?(): number;
 }
@@ -189,6 +191,7 @@ export function HookSelector(props: HookSelectorProps): JSXNode {
 		}, timeout);
 	};
 	const resetCountdown = (): void => {
+		props.onActivity?.();
 		if (!timed) return;
 		startCountdown();
 		props.onTimeoutReset?.();

@@ -661,8 +661,9 @@ export class ExtensionUiController {
 				knownSteering = new Set(current);
 			}
 		});
+		let resetApproval: (() => void) | undefined;
 		try {
-			const choice = await this.#raceCollabDialog(request, linkedSignal(dialogOptions?.signal, steered), signal =>
+			const local = (signal: AbortSignal | undefined) =>
 				this.#presentDialog({ kind: "permission", msg: prompt.compact }, signal, settle => {
 					const composer = this.ctx.composer;
 					const grants = prompt.grants ?? [];
@@ -701,6 +702,12 @@ export class ExtensionUiController {
 										onTimeout: dialogOptions?.onTimeout,
 										onTimeoutStart: dialogOptions?.onTimeoutStart,
 										onTimeoutReset: dialogOptions?.onTimeoutReset,
+										registerTimeoutReset: reset => {
+											resetApproval = reset;
+											onCleanup(() => {
+												resetApproval = undefined;
+											});
+										},
 										...(sessionLabel ? { session: { label: sessionLabel } } : {}),
 										...(grants.length > 0 ? { grants } : {}),
 										draft: {
@@ -734,7 +741,9 @@ export class ExtensionUiController {
 						slot.clear();
 						this.#focusComposer();
 					};
-				}),
+				});
+			const choice = await this.#raceCollabDialog(request, linkedSignal(dialogOptions?.signal, steered), local, () =>
+				resetApproval?.(),
 			);
 			return approvalAnswerForChoice(prompt, choice);
 		} finally {
@@ -830,9 +839,10 @@ export class ExtensionUiController {
 		request: CollabUiRequestDraft,
 		signal: AbortSignal | undefined,
 		local: (signal: AbortSignal | undefined) => Promise<string | undefined>,
+		onActivity?: () => void,
 	): Promise<string | undefined> {
 		return this.#raceGuest(signal, local, (host, remoteSignal) =>
-			host.requestGuestUi(request, remoteSignal, { retainOnReconnect: true }),
+			host.requestGuestUi(request, remoteSignal, { retainOnReconnect: true, onActivity }),
 		);
 	}
 

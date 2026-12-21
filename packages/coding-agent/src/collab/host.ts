@@ -213,6 +213,7 @@ interface PendingCollabUiRequest {
 	promise: Promise<CollabGuestUiResult>;
 	settle(result: CollabGuestUiResult): void;
 	responsePending?: boolean;
+	onActivity?: () => void;
 	/** Peers that were handed this dialog and can still answer it. */
 	recipients: Set<number>;
 	retainOnReconnect?: boolean;
@@ -443,7 +444,7 @@ export class CollabHost {
 	requestGuestUi(
 		request: CollabUiRequestDraft,
 		signal?: AbortSignal,
-		options?: { retainOnReconnect?: boolean; ask?: boolean },
+		options?: { retainOnReconnect?: boolean; ask?: boolean; onActivity?: () => void },
 	): Promise<CollabGuestUiResult> | null {
 		if (!this.#guestTrafficAllowed() || signal?.aborted || this.#pendingUi.size >= MAX_PENDING_UI_REQUESTS)
 			return null;
@@ -484,6 +485,7 @@ export class CollabHost {
 			recipients,
 			settle,
 			retainOnReconnect: options?.retainOnReconnect,
+			onActivity: options?.onActivity,
 			inputKind: request.kind === "select" && request.approval ? "approval" : options?.ask ? "ask" : "dialog",
 		});
 		if (hadWritable && recipients.size === 0) settle({ kind: "unavailable" });
@@ -935,6 +937,17 @@ export class CollabHost {
 		// shared, or one whose room is already ending.
 		if (!this.#guestTrafficAllowed()) return;
 		switch (frame.t) {
+			case "ui-activity": {
+				const pending = this.#pendingUi.get(frame.reqId);
+				if (
+					pending?.inputKind === "approval" &&
+					!pending.responsePending &&
+					this.#peers.get(fromPeer)?.canWrite &&
+					pending.recipients.has(fromPeer)
+				)
+					pending.onActivity?.();
+				break;
+			}
 			case "hello":
 				this.#handleHello(frame.name, frame.proto, frame.writeToken, fromPeer);
 				break;

@@ -20,7 +20,7 @@ import type {
 import { ExtensionUiController } from "@oh-my-pi/pi-coding-agent/modes/controllers/extension-ui-controller";
 import type { InteractiveModeContext, InteractiveSelectorDialogOptions } from "@oh-my-pi/pi-coding-agent/modes/types";
 import { MAX_AUTO_REJOINS } from "@oh-my-pi/pi-wire";
-import { createInteractiveModeContext } from "../helpers/interactive-mode-context";
+import { attachTerminal, createInteractiveModeContext } from "../helpers/interactive-mode-context";
 import {
 	defer,
 	guestContext,
@@ -128,6 +128,26 @@ const ask = (reqId: number, title: string, options = ["Go"]): CollabFrame => ({
 });
 
 describe("collab TUI guest ui-request handling (#4049)", () => {
+	it("reports navigation on a mirrored approval without answering it", async () => {
+		const ui = createInteractiveModeContext();
+		const terminal = attachTerminal(ui);
+		const controller = new ExtensionUiController(ui);
+		const room = await scriptedRoom({ ctx: { showHookSelector: controller.showHookSelector.bind(controller) } });
+		room.send({
+			t: "ui-request",
+			request: { reqId: 7, kind: "select", title: "Deploy?", options: ["Yes", "No"], approval: true },
+		});
+		await room.barrier();
+		terminal.press("down");
+		room.guest.sendPrompt("barrier");
+		await room.nextReceived("prompt");
+		expect(room.received.filter(frame => frame.t !== "hello" && frame.t !== "prompt")).toEqual([
+			{ t: "ui-activity", reqId: 7 },
+		]);
+		terminal.press("enter");
+		expect(await room.nextReceived("ui-response")).toMatchObject({ reqId: 7, value: "No" });
+	});
+
 	it("presents a select ui-request through the hook selector and round-trips the answer", async () => {
 		const { room, nextDialog } = await openGuest();
 		room.send({
@@ -401,6 +421,45 @@ function askContext(): InteractiveModeContext {
 		closeLinkBrowser: () => {},
 	});
 }
+
+it("extends approval only for a current writer's activity and denies after another idle interval", async () => {
+	const ctx = askContext();
+	Object.assign(ctx.session, { agent: { peekSteeringQueue: () => [] }, getQueuedMessages: () => ({ steering: [] }) });
+	const host = await startHost(ctx);
+	const writer = await joinWelcomed(host.link);
+	const reader = await joinWelcomed(host.link, { writeToken: null });
+	const controller = new ExtensionUiController(ctx);
+	const onTimeoutReset = vi.fn();
+	const onTimeout = vi.fn();
+	vi.useFakeTimers();
+	try {
+		const result = controller.showCollabAwareApproval(
+			{ full: "Allow tool: bash", compact: "Allow tool: bash" },
+			{ timeout: 100, onTimeoutReset, onTimeout },
+		);
+		const { reqId } = (await writer.expect("ui-request")).request;
+		vi.advanceTimersByTime(99);
+		writer.send({ t: "ui-activity", reqId });
+		writer.barrier();
+		await writer.expect("error");
+		vi.advanceTimersByTime(1);
+		expect(onTimeout).not.toHaveBeenCalled();
+		reader.send({ t: "ui-activity", reqId });
+		reader.barrier();
+		await reader.expect("error");
+		writer.send({ t: "ui-activity", reqId: reqId - 1 });
+		writer.barrier();
+		await writer.expect("error");
+		expect(onTimeoutReset).toHaveBeenCalledTimes(1);
+		vi.advanceTimersByTime(98);
+		expect(onTimeout).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		expect(await result).toBe("deny");
+		expect(onTimeout).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.useRealTimers();
+	}
+});
 
 async function openAsk() {
 	const ctx = askContext();

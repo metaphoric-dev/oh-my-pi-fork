@@ -925,6 +925,12 @@ export class CollabGuestLink {
 							checkedIndices: request.checkedIndices,
 							markableCount: request.markableCount,
 							helpText: request.helpText,
+							onActivity: request.approval
+								? () => {
+										if (this.#pendingUiRequests.get(request.reqId) !== abort) return;
+										this.#socket?.send({ t: "ui-activity", reqId: request.reqId });
+									}
+								: undefined,
 						},
 						{ kind: request.approval ? "permission" : "question" },
 					)

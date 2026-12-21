@@ -411,6 +411,8 @@ export type GuestFrame =
 	  }
 	/** `followUp`: wait for the running turn to finish instead of steering it (the TUI's Ctrl+Enter). */
 	| { t: "prompt"; text: string; images?: ImageContent[]; followUp?: true }
+	/** Input on a mirrored approval restarts the host countdown without choosing an answer. */
+	| { t: "ui-activity"; reqId: number }
 	| { t: "ui-response"; reqId: number; value?: CollabUiResponseValue }
 	| { t: "abort" }
 	/** The `.`/`c` continue shortcut: resume the agent, interrupting a running turn first. */

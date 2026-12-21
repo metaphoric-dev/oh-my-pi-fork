@@ -88,6 +88,8 @@ export interface ApprovalDialogOptions {
 	onTimeoutStart?(): void;
 	/** Input restarted the countdown. */
 	onTimeoutReset?(): void;
+	/** Share the mounted countdown with a guest answering this approval. */
+	registerTimeoutReset?(reset: () => void): void;
 	/** Clock (ms), for the arming delay. */
 	readonly now?: () => number;
 }
@@ -267,6 +269,7 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 		options.onTimeoutReset?.();
 	};
 	if (timeout !== undefined) {
+		options.registerTimeoutReset?.(resetCountdown);
 		options.onTimeoutStart?.();
 		startCountdown();
 		onCleanup(() => clearTimeout(timer));
