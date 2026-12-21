@@ -14,7 +14,7 @@ export interface ExportThemeNames {
 
 /** Parse `/export [--themes] [path]`; a quoted path may contain spaces, backslashes stay literal. */
 export function parseExportArgs(args: string): { outputPath?: string; useUserThemes: boolean } {
-	const parts = parseCommandArgs(args);
+	const parts = parseCommandArgs(args, { allWhitespace: true });
 	const useUserThemes = parts.includes("--themes");
 	const paths = parts.filter(part => part !== "--themes");
 	if (paths.length > 1) throw new Error("Usage: /export [--themes] [path]");

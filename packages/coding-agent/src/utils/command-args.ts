@@ -1,12 +1,16 @@
 /**
- * Split command arguments on spaces/tabs.
+ * Split command arguments on spaces/tabs, or all unquoted whitespace with `allWhitespace`.
  *
  * Default mode treats prose apostrophes literally: a `'`/`"` only delimits when it starts an
  * argument or follows an option `=`, and a matching quote ends one (`--model="model selector"`
  * stays one argument; `don't stop` splits into `don't`, `stop`). `strict` applies shell-style
  * quoting and escapes instead and throws on an unterminated quote or trailing backslash.
  */
-export function parseCommandArgs(argsString: string, options?: { strict?: boolean }): string[] {
+export function parseCommandArgs(
+	argsString: string,
+	options?: { strict?: boolean; allWhitespace?: boolean },
+): string[] {
+	const separator = options?.allWhitespace ? /\s/ : /[ \t]/;
 	const args: string[] = [];
 	let current = "";
 	let inQuote: string | null = null;
@@ -34,11 +38,11 @@ export function parseCommandArgs(argsString: string, options?: { strict?: boolea
 			inQuote = char;
 			started = true;
 		} else if ((char === '"' || char === "'") && (!started || current.endsWith("="))) {
-			const close = findClosingQuote(argsString, i);
+			const close = findClosingQuote(argsString, i, separator);
 			current += close === -1 ? char : argsString.slice(i + 1, close);
 			started = true;
 			if (close !== -1) i = close;
-		} else if (char === " " || char === "\t") {
+		} else if (separator.test(char)) {
 			if (current || (options?.strict && started)) {
 				args.push(current);
 			}
@@ -59,11 +63,11 @@ export function parseCommandArgs(argsString: string, options?: { strict?: boolea
 }
 
 /** Index of the quote matching `argsString[open]` that ends an argument, or -1 when none does. */
-function findClosingQuote(argsString: string, open: number): number {
+function findClosingQuote(argsString: string, open: number, separator: RegExp): number {
 	const quote = argsString[open];
 	for (let i = open + 1; i < argsString.length; i++) {
 		const next = argsString[i + 1];
-		if (argsString[i] === quote && (next === undefined || next === " " || next === "\t")) return i;
+		if (argsString[i] === quote && (next === undefined || separator.test(next))) return i;
 	}
 	return -1;
 }
