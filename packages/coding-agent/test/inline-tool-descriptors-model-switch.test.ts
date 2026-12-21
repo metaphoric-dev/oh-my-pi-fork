@@ -43,8 +43,8 @@ describe("inline tool descriptors across model switches", () => {
 		},
 	);
 
-	it.each<string | string[]>(["Fixed agent instructions.", ["Fixed agent instructions."]])(
-		"restores required descriptions after switching with a fixed prompt %j",
+	it.each<[string | string[]]>([["Fixed agent instructions."], [["Fixed agent instructions."]]])(
+		"keeps wire descriptions across model switches with a fixed prompt %j",
 		async systemPrompt => {
 			const session = await start(Settings.isolated({ inlineToolDescriptors: "auto" }), { systemPrompt });
 			const descriptions = [(await providerView(session)).readDescription];
@@ -52,7 +52,7 @@ describe("inline tool descriptors across model switches", () => {
 			descriptions.push((await providerView(session)).readDescription);
 			await session.setModel(gemini);
 			descriptions.push((await providerView(session)).readDescription);
-			expect(descriptions.map(description => description === "")).toEqual([true, false, true]);
+			for (const description of descriptions) expect(description).toMatch(/\S/);
 		},
 	);
 
