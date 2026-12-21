@@ -212,9 +212,9 @@ export class DownloadManager {
 			...(options.dir === undefined ? {} : { dir: options.dir }),
 			...(options.filename === undefined ? {} : { filename: plainFilename(options.filename) }),
 		};
-		if (this.#unclaimed.length === 0) {
-			// A rejected `arming` nobody awaits would surface as an unhandled rejection.
-			if (signal?.aborted) throw signal.reason;
+		if (signal?.aborted) throw signal.reason;
+		const queued = this.#unclaimed.length > 0;
+		if (!queued) {
 			// The tab that pointed Chromium last resets it to the browser's default folder when it closes, so re-point it.
 			const arming = (this.#arming ??= (
 				this.#relay ? this.#armRelayWait(placement) : this.enable(this.#directory)
@@ -257,6 +257,8 @@ export class DownloadManager {
 		};
 		signal?.addEventListener("abort", onAbort, { once: true });
 		this.#waiters.push(waiter);
+		// Another wait claimed the queued download while we armed without a filename.
+		if (queued) this.#rearm();
 		return await promise;
 	}
 

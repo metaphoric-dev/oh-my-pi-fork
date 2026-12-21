@@ -434,6 +434,39 @@ describe("browser open options CDP helpers", () => {
 		expect(downloads.list()).toEqual([download]);
 	});
 
+	it("keeps the second relay wait's name when concurrent waits claim one queued download", async () => {
+		const { downloads, sent, item, emit } = fakeRelayDownloads();
+		await downloads.start();
+		downloads.setRunActive(true);
+		emit(item({ filename: "/remote/first.csv", state: "complete" }));
+		await Promise.resolve();
+		expect(downloads.list()).toHaveLength(1);
+		const first = downloads.wait();
+		const second = downloads.wait({ filename: "second.csv" });
+		expect((await first).filename).toBe("first.csv");
+		expect(sent.at(-1)?.params).toMatchObject({ armed: true, wait: true, filename: "second.csv" });
+		emit(item({ id: 8, filename: "/remote/second.csv", state: "complete" }));
+		expect((await second).filename).toBe("second.csv");
+		expect(sent.at(-1)?.params).toMatchObject({ armed: true });
+		expect(sent.at(-1)?.params.wait).toBeUndefined();
+		expect(sent.at(-1)?.params.filename).toBeUndefined();
+		downloads.setRunActive(false);
+		expect(sent.at(-1)?.params.armed).toBe(false);
+	});
+
+	it("keeps a queued download without requesting relay permission for a pre-aborted wait", async () => {
+		const { downloads, sent, item, emit } = fakeRelayDownloads();
+		await downloads.start();
+		emit(item({ filename: "/remote/queued.csv", state: "complete" }));
+		await Promise.resolve();
+		expect(downloads.list()).toHaveLength(1);
+		const reason = new Error("cancelled");
+		expect(await rejectionOf(downloads.wait({ signal: AbortSignal.abort(reason) }))).toBe(reason);
+		expect(sent.some(command => command.params.wait)).toBe(false);
+		expect((await downloads.wait()).filename).toBe("queued.csv");
+		expect(sent.some(command => command.params.wait)).toBe(true);
+	});
+
 	it("reports a download Chrome refused as blocked", async () => {
 		const { downloads, item, emit } = fakeRelayDownloads();
 		await downloads.start();
