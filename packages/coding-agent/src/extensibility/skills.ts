@@ -291,14 +291,46 @@ export function isNameClaimedByAuthoredSkill(name: string): boolean {
  * A missing path is a warning.
  */
 export async function loadSkillPath(skillPath: string, cwd: string): Promise<LoadSkillsResult> {
-	const resolved = path.resolve(cwd, skillPath);
-	const stat = await fs.stat(resolved).catch(() => undefined);
-	if (!stat) return { skills: [], warnings: [{ skillPath: resolved, message: "Skill path does not exist" }] };
-	if (!stat.isDirectory() && path.basename(resolved) !== "SKILL.md") {
-		return { skills: [], warnings: [{ skillPath: resolved, message: "Skill file must be named SKILL.md" }] };
+	return loadExplicitSkills({ skills: [], warnings: [] }, [resolveSkillPath(skillPath, cwd)]);
+}
+
+export function resolveSkillPath(skillPath: string, cwd: string): string {
+	return path.resolve(cwd, expandTilde(skillPath));
+}
+
+async function scanSkillPath(skillPath: string): Promise<{ items: CapabilitySkill[]; warnings: SkillWarning[] }> {
+	let stat;
+	try {
+		stat = await fs.stat(skillPath);
+	} catch (error) {
+		const message = isEnoent(error) ? "Skill path does not exist" : String(error);
+		return { items: [], warnings: [{ skillPath, message }] };
 	}
-	const dir = stat.isDirectory() ? resolved : path.dirname(resolved);
-	return loadSkillsFromDir({ dir, source: "custom:user", includeSelf: true });
+	if (!stat.isDirectory() && path.basename(skillPath) !== "SKILL.md") {
+		return { items: [], warnings: [{ skillPath, message: "Skill file must be named SKILL.md" }] };
+	}
+	const dir = stat.isDirectory() ? skillPath : path.dirname(skillPath);
+	return scanSkillDirectory({ dir, source: "custom:user", includeSelf: true });
+}
+
+/** Load resolved paths in argument order, independently of discovery settings. */
+export async function loadExplicitSkills(base: LoadSkillsResult, paths: readonly string[]): Promise<LoadSkillsResult> {
+	if (!paths.length) return base;
+	const loads = await Promise.all([...new Set(paths)].map(scanSkillPath));
+	const candidates = loads.flatMap(load => load.items);
+	const files = await Promise.all(candidates.map(item => fs.realpath(item.path).catch(() => item.path)));
+	const seen = new Set<string>();
+	const { admit, skillMap, collisionWarnings } = createSkillAdmission();
+	for (const [index, item] of candidates.entries()) {
+		const file = files[index];
+		if (seen.has(file)) continue;
+		seen.add(file);
+		admit(directorySkill(item, "custom:user"), item.content, item.frontmatter, skillNamespace(item));
+	}
+	return {
+		skills: withExplicitSkills(base.skills, [...skillMap.values()]),
+		warnings: [...base.warnings, ...loads.flatMap(load => load.warnings), ...collisionWarnings],
+	};
 }
 
 /** `skills` plus the explicit `--skill` ones, which replace a discovered skill of the same name. */
@@ -317,7 +349,7 @@ export interface LoadSkillsFromDirOptions {
 	includeSelf?: boolean;
 }
 
-export async function loadSkillsFromDir(options: LoadSkillsFromDirOptions): Promise<LoadSkillsResult> {
+async function scanSkillDirectory(options: LoadSkillsFromDirOptions) {
 	const [rawProviderId, rawLevel] = options.source.split(":", 2);
 	const providerId = rawProviderId || CUSTOM_DIR_PROVIDER_ID;
 	const level: "user" | "project" = rawLevel === "project" ? "project" : "user";
@@ -333,19 +365,28 @@ export async function loadSkillsFromDir(options: LoadSkillsFromDirOptions): Prom
 	);
 
 	return {
-		skills: result.items.map(capSkill => ({
-			name: capSkill.name,
-			description: typeof capSkill.frontmatter?.description === "string" ? capSkill.frontmatter.description : "",
-			filePath: capSkill.path,
-			baseDir: capSkill.path.replace(/[\\/]SKILL\.md$/, ""),
-			source: options.source,
-			...(capSkill.containRoot !== undefined && { containRoot: capSkill.containRoot }),
-			...(capSkill._source?.pluginRoot !== undefined && { pluginRoot: capSkill._source.pluginRoot }),
-			hide: capSkill.frontmatter?.hide === true || capSkill.frontmatter?.disableModelInvocation === true,
-			_source: capSkill._source,
-		})),
+		items: result.items,
 		warnings: (result.warnings ?? []).map(message => ({ skillPath: options.dir, message })),
 	};
+}
+
+function directorySkill(capSkill: CapabilitySkill, source: string): Skill {
+	return {
+		name: capSkill.name,
+		description: typeof capSkill.frontmatter?.description === "string" ? capSkill.frontmatter.description : "",
+		filePath: capSkill.path,
+		baseDir: capSkill.path.replace(/[\\/]SKILL\.md$/, ""),
+		source,
+		...(capSkill.containRoot !== undefined && { containRoot: capSkill.containRoot }),
+		...(capSkill._source?.pluginRoot !== undefined && { pluginRoot: capSkill._source.pluginRoot }),
+		hide: capSkill.frontmatter?.hide === true || capSkill.frontmatter?.disableModelInvocation === true,
+		_source: capSkill._source,
+	};
+}
+
+export async function loadSkillsFromDir(options: LoadSkillsFromDirOptions): Promise<LoadSkillsResult> {
+	const { items, warnings } = await scanSkillDirectory(options);
+	return { skills: items.map(item => directorySkill(item, options.source)), warnings };
 }
 
 export interface LoadSkillsOptions extends SkillsSettings {
@@ -359,6 +400,73 @@ export interface LoadSkillsOptions extends SkillsSettings {
 	 * extensions all survive outside the construction-time invocation scope.
 	 */
 	extensionRoots?: EffectiveExtensionRoots;
+}
+
+function createSkillAdmission(excluded: (name: string) => boolean = () => false) {
+	const skillMap = new Map<string, Skill>();
+	/** Admission per registered skill name; identical raw name + body collapses silently. */
+	const admitted = new Map<string, AdmittedBody>();
+	const collisionWarnings: SkillWarning[] = [];
+
+	/**
+	 * Resolve the skill's final name, apply the exclusion filters to it, and
+	 * store it. Returns the stored name, or undefined when the skill was a
+	 * duplicate, excluded, or rejected. Include patterns run once every name is
+	 * final in loadSkills: filtering here would drop the bare
+	 * skill and leave a namespaced candidate with nothing to collide against.
+	 *
+	 * Every authored skill — any provider, any custom directory — is admitted
+	 * here, which makes this the one place to reserve `/` and `\`: they belong
+	 * to the `<namespace>/<name>` form and `skill://<name>/<path>` resolution,
+	 * so a raw name (frontmatter is untrusted for registry installs) must never
+	 * claim a namespaced address.
+	 */
+	function admit(
+		skill: Skill,
+		body: string,
+		frontmatter: SkillFrontmatter | undefined,
+		namespace: string,
+	): string | undefined {
+		if (/[\\/]/.test(skill.name)) {
+			collisionWarnings.push({
+				skillPath: skill.filePath,
+				message: `Skill name "${skill.name}" contains a path separator, skipping: ${skill.filePath}`,
+			});
+			return undefined;
+		}
+		const resolved = resolveCollision(skillMap, admitted, skill, body, frontmatter, namespace);
+		if (!resolved) return undefined;
+		const { name, warning, dropped, displaced } = resolved;
+		if (excluded(name)) return undefined;
+
+		for (const droppedName of dropped) {
+			skillMap.delete(droppedName);
+			admitted.delete(droppedName);
+			// The alias no longer exists: retract the warning that advertised it.
+			const stale = collisionWarnings.findIndex(w => w.message.endsWith(`available as "${droppedName}"`));
+			if (stale !== -1) collisionWarnings.splice(stale, 1);
+		}
+		if (displaced) {
+			// The bare holder; `name` is overwritten by the candidate below.
+			const displacedSkill = skillMap.get(name)!;
+			const displacedEntry = admitted.get(name)!;
+			displacedSkill.name = displaced.newName;
+			if (!excluded(displaced.newName)) {
+				skillMap.set(displaced.newName, displacedSkill);
+				admitted.set(displaced.newName, displacedEntry);
+			}
+			collisionWarnings.push({ skillPath: displacedSkill.filePath, message: displaced.warning });
+		}
+
+		if (warning) collisionWarnings.push({ skillPath: skill.filePath, message: warning });
+		const rawName = skill.name;
+		skill.name = name;
+		skillMap.set(name, skill);
+		admitted.set(name, { rawName, body, frontmatter, namespace, filePath: skill.filePath });
+		return name;
+	}
+
+	return { skillMap, admitted, collisionWarnings, admit };
 }
 
 /**
@@ -407,12 +515,7 @@ export async function loadSkills(options: LoadSkillsOptions = {}): Promise<LoadS
 		extensionRoots,
 	});
 
-	const skillMap = new Map<string, Skill>();
 	const realPathSet = new Set<string>();
-	/** Admission per registered skill name; identical raw name + body collapses silently. */
-	const admitted = new Map<string, AdmittedBody>();
-	const collisionWarnings: SkillWarning[] = [];
-
 	// Check if skill name matches any of the include patterns
 	function matchesIncludePatterns(name: string): boolean {
 		if (includeSkills.length === 0) return true;
@@ -442,63 +545,9 @@ export async function loadSkills(options: LoadSkillsOptions = {}): Promise<LoadS
 		return !matchesIgnorePatterns(capSkill.name);
 	});
 
-	/**
-	 * Resolve the skill's final name, apply the exclusion filters to it, and
-	 * store it. Returns the stored name, or undefined when the skill was a
-	 * duplicate, excluded, or rejected. Include patterns run once every name is
-	 * final (see the end of this function): filtering here would drop the bare
-	 * skill and leave a namespaced candidate with nothing to collide against.
-	 *
-	 * Every authored skill — any provider, any custom directory — is admitted
-	 * here, which makes this the one place to reserve `/` and `\`: they belong
-	 * to the `<namespace>/<name>` form and `skill://<name>/<path>` resolution,
-	 * so a raw name (frontmatter is untrusted for registry installs) must never
-	 * claim a namespaced address.
-	 */
-	function admit(
-		skill: Skill,
-		body: string,
-		frontmatter: SkillFrontmatter | undefined,
-		namespace: string,
-	): string | undefined {
-		if (/[\\/]/.test(skill.name)) {
-			collisionWarnings.push({
-				skillPath: skill.filePath,
-				message: `Skill name "${skill.name}" contains a path separator, skipping: ${skill.filePath}`,
-			});
-			return undefined;
-		}
-		const resolved = resolveCollision(skillMap, admitted, skill, body, frontmatter, namespace);
-		if (!resolved) return undefined;
-		const { name, warning, dropped, displaced } = resolved;
-		if (disabledSkillNames.has(name) || matchesIgnorePatterns(name)) return undefined;
-
-		for (const droppedName of dropped) {
-			skillMap.delete(droppedName);
-			admitted.delete(droppedName);
-			// The alias no longer exists: retract the warning that advertised it.
-			const stale = collisionWarnings.findIndex(w => w.message.endsWith(`available as "${droppedName}"`));
-			if (stale !== -1) collisionWarnings.splice(stale, 1);
-		}
-		if (displaced) {
-			// The bare holder; `name` is overwritten by the candidate below.
-			const displacedSkill = skillMap.get(name)!;
-			const displacedEntry = admitted.get(name)!;
-			displacedSkill.name = displaced.newName;
-			if (!disabledSkillNames.has(displaced.newName) && !matchesIgnorePatterns(displaced.newName)) {
-				skillMap.set(displaced.newName, displacedSkill);
-				admitted.set(displaced.newName, displacedEntry);
-			}
-			collisionWarnings.push({ skillPath: displacedSkill.filePath, message: displaced.warning });
-		}
-
-		if (warning) collisionWarnings.push({ skillPath: skill.filePath, message: warning });
-		const rawName = skill.name;
-		skill.name = name;
-		skillMap.set(name, skill);
-		admitted.set(name, { rawName, body, frontmatter, namespace, filePath: skill.filePath });
-		return name;
-	}
+	const { skillMap, admitted, collisionWarnings, admit } = createSkillAdmission(
+		name => disabledSkillNames.has(name) || matchesIgnorePatterns(name),
+	);
 
 	// Batch resolve all real paths in parallel
 	const realPaths = await Promise.all(

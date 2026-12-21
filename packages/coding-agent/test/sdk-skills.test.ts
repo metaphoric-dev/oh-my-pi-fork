@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -72,16 +72,69 @@ describe("createAgentSession skills option", () => {
 		}
 	});
 
-	it("keeps skillPaths loaded across a refreshSkills rediscovery", async () => {
-		const explicitDir = path.join(os.tmpdir(), `pi-explicit-reload-${Math.random().toString(36).slice(2)}`);
-		writeSkill(explicitDir, "demo-reload", "explicit body");
-		try {
-			const session = await createSession({ skillPaths: [explicitDir] });
-			await session.refreshSkills();
-			expect(hasSkill(session.skills, "demo-reload")).toBe(true);
-		} finally {
-			removeSyncWithRetries(explicitDir);
-		}
+	it("publishes overlapping explicit paths once and namespaces differing same-name skills in input order", async () => {
+		const first = path.join(tempDir, "one", "demo");
+		const second = path.join(tempDir, "two", "demo");
+		await Bun.write(path.join(first, "SKILL.md"), "---\ndescription: inferred name\n---\nfirst");
+		writeSkill(second, "demo", "second");
+		fs.symlinkSync(first, path.join(tempDir, "alias"), "dir");
+
+		const session = await createSession({
+			skills: [],
+			skillPaths: [first, first, path.join(first, "SKILL.md"), "alias", "one", second],
+		});
+		expect(session.skills.map(skill => [skill.name, skill.filePath])).toEqual([
+			["demo", path.join(first, "SKILL.md")],
+			["two/demo", path.join(second, "SKILL.md")],
+		]);
+		expect(session.skillWarnings.filter(w => w.message.includes("collision"))).toHaveLength(1);
+		writeSkill(path.join(tempDir, "one", "late"), "late");
+		await session.refreshSkills();
+		expect(session.skills.map(skill => skill.name)).toEqual(["demo", "two/demo"]);
+	});
+
+	it("expands home paths while keeping relative skills rooted at the session cwd", async () => {
+		using _home = spyOn(os, "homedir").mockReturnValue(tempHomeDir);
+		writeSkill(path.join(tempHomeDir, "personal"), "personal");
+		writeSkill(path.join(tempDir, "~", "personal"), "wrong-home");
+		writeSkill(path.join(tempDir, "local"), "local");
+		const session = await createSession({ skills: [], skillPaths: ["~/personal/SKILL.md", "local"] });
+		expect(session.skills.map(skill => skill.name)).toEqual(["personal", "local"]);
+	});
+
+	it("distinguishes a symlink loop from a missing explicit path", async () => {
+		const loop = path.join(tempDir, "loop");
+		fs.symlinkSync(loop, loop);
+		const session = await createSession({ skills: [], skillPaths: [loop, "missing"] });
+		expect(session.skillWarnings.find(w => w.skillPath === loop)?.message).toMatch(/ELOOP|too many levels/i);
+		expect(session.skillWarnings.find(w => w.skillPath === path.join(tempDir, "missing"))?.message).toMatch(
+			/does not exist/,
+		);
+	});
+
+	it("refreshes explicit metadata, directory membership, overrides and diagnostics", async () => {
+		const override = path.join(tempDir, "override");
+		const file = path.join(override, "SKILL.md");
+		const root = path.join(tempDir, "extra");
+		writeSkill(override, "test-skill");
+		writeSkill(path.join(root, "old"), "old");
+		const session = await createSession({ skillPaths: ["override/SKILL.md", "extra"] });
+		expect(session.skills.filter(skill => skill.name === "test-skill").map(skill => skill.filePath)).toEqual([file]);
+
+		await Bun.write(file, "---\nname: test-skill\ndescription: edited\n---\nbody");
+		removeSyncWithRetries(path.join(root, "old"));
+		writeSkill(path.join(root, "new"), "new");
+		await session.refreshSkills();
+		expect(session.skills.find(skill => skill.name === "test-skill")?.description).toBe("edited");
+		expect(hasSkill(session.skills, "old")).toBe(false);
+		expect(hasSkill(session.skills, "new")).toBe(true);
+
+		await fs.promises.unlink(file);
+		await session.refreshSkills();
+		expect(session.skills.find(skill => skill.name === "test-skill")?.filePath).toBe(
+			path.join(tempDir, ".omp", "skills", "test-skill", "SKILL.md"),
+		);
+		expect(session.skillWarnings.some(w => w.skillPath === file)).toBe(true);
 	});
 
 	let tempDir: string;

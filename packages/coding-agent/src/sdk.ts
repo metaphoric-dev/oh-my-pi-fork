@@ -172,12 +172,12 @@ import {
 import { resolvePath } from "./extensibility/utils";
 import {
 	type LoadSkillsOptions,
-	loadSkillPath,
+	loadExplicitSkills,
 	loadSkills as loadSkillsInternal,
 	type Skill,
 	type SkillWarning,
 	setActiveSkills,
-	withExplicitSkills,
+	resolveSkillPath,
 } from "./extensibility/skills";
 import { type FileSlashCommand, loadSlashCommands as loadSlashCommandsInternal } from "./extensibility/slash-commands";
 import type { HindsightSessionStateApi } from "./hindsight/state";
@@ -2827,22 +2827,11 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		);
 	};
 
-	let skills: Skill[];
-	let skillWarnings: SkillWarning[];
-	if (options.skills !== undefined) {
-		skills = options.skills;
-		skillWarnings = [];
-	} else {
-		const discovered = await (discoveredSkillsPromise ?? Promise.resolve({ skills: [], warnings: [] }));
-		skills = discovered.skills;
-		skillWarnings = discovered.warnings;
-	}
-	const explicitLoads = await Promise.all((options.skillPaths ?? []).map(skillPath => loadSkillPath(skillPath, cwd)));
-	const explicitSkills = explicitLoads.flatMap(load => load.skills);
-	if (explicitLoads.length > 0) {
-		skillWarnings = [...skillWarnings, ...explicitLoads.flatMap(load => load.warnings)];
-		skills = withExplicitSkills(skills, explicitSkills);
-	}
+	const explicitSkillPaths = (options.skillPaths ?? []).map(skillPath => resolveSkillPath(skillPath, cwd));
+	const { skills, warnings: skillWarnings } = await loadExplicitSkills(
+		(await discoveredSkillsPromise) ?? { skills: options.skills ?? [], warnings: [] },
+		explicitSkillPaths,
+	);
 
 	// Bucket discovered rules in one pass now that session history (for restored TTSR state) is ready.
 	const discovered = await (async () => {
@@ -6278,7 +6267,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			customCommands: customCommandsResult.commands,
 			skills,
 			initialSkillVisibility: options.initialSkillVisibility,
-			explicitSkills,
+			explicitSkillPaths,
 			mcpNamespaces,
 			skillWarnings,
 			skillsReloadable: options.skills === undefined,

@@ -309,8 +309,8 @@ export interface AgentSessionConfig {
 	 * Undefined means both sets start empty with no held visibility; a warm revival passes an empty snapshot instead.
 	 */
 	initialSkillVisibility?: SkillVisibilitySnapshot;
-	/** Skills named by explicit `skillPaths`; a reload keeps them alongside what it rediscovers. */
-	explicitSkills?: Skill[];
+	/** Absolute skill paths to rescan on rediscovery. */
+	explicitSkillPaths?: string[];
 	/** MCP eval namespace hints; {@link AgentSession.startHintCompression} starts them. */
 	mcpNamespaces?: MCPEvalNamespaceCatalog;
 	/** Skill loading warnings already captured by the SDK. */

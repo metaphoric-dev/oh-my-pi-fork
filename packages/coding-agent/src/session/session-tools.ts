@@ -46,7 +46,7 @@ import {
 	type Skill,
 	type SkillWarning,
 	setActiveSkills,
-	withExplicitSkills,
+	loadExplicitSkills,
 } from "../extensibility/skills";
 import { isEvalNamespaceTool } from "../mcp/eval-namespaces";
 import { namespacedMCPToolNames } from "../mcp/namespaces";
@@ -278,7 +278,7 @@ interface SessionToolsOptions {
 	restoredHead?: PersistedHead;
 	skills?: Skill[];
 	initialSkillVisibility?: SkillVisibilitySnapshot;
-	explicitSkills?: Skill[];
+	explicitSkillPaths?: string[];
 	skillWarnings?: SkillWarning[];
 	skillsSettings?: SkillsSettings;
 	skillsReloadable?: boolean;
@@ -794,8 +794,8 @@ export class SessionTools {
 	#skillWarnings: SkillWarning[];
 	#skillsSettings: SkillsSettings | undefined;
 	#skillsReloadable: boolean;
-	/** Explicit `skillPaths` skills, re-added to every discovery so a reload keeps them. */
-	#explicitSkills: Skill[];
+	/** Absolute skill paths to rescan on rediscovery. */
+	#explicitSkillPaths: string[];
 	/** Skill names extensions hid from the listing (`ctx.hideSkill`); replaced, never mutated, on change. */
 	#hiddenSkillNames: ReadonlySet<string>;
 	/** On warm revival, the parked prompt's hides until the first primary call captures the prompt. */
@@ -859,7 +859,7 @@ export class SessionTools {
 		this.#skillWarnings = options.skillWarnings ?? [];
 		this.#skillsSettings = options.skillsSettings;
 		this.#skillsReloadable = options.skillsReloadable ?? true;
-		this.#explicitSkills = options.explicitSkills ?? [];
+		this.#explicitSkillPaths = options.explicitSkillPaths ?? [];
 		// Seed from the construction slate (top-level tools plus tool command mounts).
 		// Left empty, getEnabledToolNames() falls back to live agent.state.tools,
 		// so an early reconcile (think after the startup model resolution)
@@ -1097,7 +1097,7 @@ export class SessionTools {
 			extensionRoots: this.#host.effectiveExtensionRoots(),
 		});
 		return {
-			discovered: { ...discovered, skills: withExplicitSkills(discovered.skills, this.#explicitSkills) },
+			discovered: await loadExplicitSkills(discovered, this.#explicitSkillPaths),
 			skillsSettings,
 		};
 	}
