@@ -1097,12 +1097,18 @@ describe("NativeJudge GitHub Copilot decision models", () => {
 		const microsoft = model("microsoft-decision-1-1", "typesafe", "github-copilot", copilotRoot, {
 			headers: { "Copilot-Integration-Id": "copilot-developer-cli" },
 		});
-		const judge = createNativeJudge(microsoft, { apiKey: businessKey, headers: microsoft.headers, fetch });
+		const judge = createNativeJudge(microsoft, { apiKey: businessKey, fetch });
+		const blankOverride = createNativeJudge(microsoft, {
+			apiKey: businessKey,
+			headers: { "copilot-integration-id": " " },
+			fetch,
+		});
 
 		const previous = $env.COPILOT_INTEGRATION_ID;
 		try {
 			delete $env.COPILOT_INTEGRATION_ID;
 			await judge.judge(request);
+			await blankOverride.judge(request);
 			$env.COPILOT_INTEGRATION_ID = "copilot-chat";
 			await judge.judge(request);
 		} finally {
@@ -1112,7 +1118,35 @@ describe("NativeJudge GitHub Copilot decision models", () => {
 
 		expect(sent.map(call => call.headers.get("copilot-integration-id"))).toEqual([
 			"copilot-developer-cli",
+			"copilot-developer-cli",
 			"copilot-chat",
+		]);
+	});
+
+	it("sends only the caller's Copilot identity over environment and catalog on text and image requests", async () => {
+		const { sent, fetch } = recorder(systemOneAnswer);
+		const microsoft = model("microsoft-decision-1-1", "typesafe", "github-copilot", copilotRoot, {
+			headers: { "Copilot-Integration-Id": "copilot-developer-cli" },
+		});
+		const judge = createNativeJudge(microsoft, {
+			apiKey: businessKey,
+			headers: { "cOpIlOt-Integration-ID": "caller-chat" },
+			fetch,
+		});
+		const previous = $env.COPILOT_INTEGRATION_ID;
+		try {
+			$env.COPILOT_INTEGRATION_ID = "copilot-chat";
+			await judge.judge(request);
+			await judge.judge({ ...request, images: [IMAGE_REFS[0]] });
+		} finally {
+			if (previous === undefined) delete $env.COPILOT_INTEGRATION_ID;
+			else $env.COPILOT_INTEGRATION_ID = previous;
+		}
+		expect(
+			sent.map(({ headers }) => [headers.get("copilot-integration-id"), headers.get("TypeSafe-Danger-Zone-Images")]),
+		).toEqual([
+			["caller-chat", null],
+			["caller-chat", "true"],
 		]);
 	});
 

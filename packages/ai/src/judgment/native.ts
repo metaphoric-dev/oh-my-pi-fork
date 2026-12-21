@@ -41,6 +41,7 @@ import { resolveCopilotRequestIdentity, resolveGitHubCopilotBaseUrl } from "../p
 import { withInferenceUserAgent } from "../providers/inference-headers";
 import { redactSensitiveInObject } from "../providers/transform-messages";
 import type { ImageContent, Model, Usage } from "../types";
+import { getHeaderCaseInsensitive } from "../utils";
 import { getRetryAfterMsFromHeaders } from "../utils/retry-after";
 import { googleDecisionsWire } from "./google-decisions";
 import { openaiDecisionsWire } from "./openai-decisions";
@@ -201,12 +202,14 @@ export function typesafeModel(): string {
 /** Credential and transport overrides for a judge; see {@link createNativeJudge}. */
 export interface NativeJudgeConnection {
 	apiKey: ApiKey;
-	/** Static headers attached to judgment requests (e.g. proxy routing, gateway auth). */
+	/** Explicit caller headers, applied over the model's configured headers. */
 	headers?: Record<string, string>;
 	fetch?: FetchImpl;
 }
 
 export interface NativeJudgeOptions extends NativeJudgeConnection {
+	/** Resolved model defaults, including the catalog's Copilot identity. */
+	modelHeaders?: Readonly<Record<string, string>>;
 	/** Wire dialect; defaults to TypeSafe's own API. */
 	api?: JudgmentApi;
 	/** Catalog provider reported on results; defaults to {@link TYPESAFE_PROVIDER}. */
@@ -412,6 +415,7 @@ export class NativeJudge implements Judge {
 	readonly #wire: JudgmentWire;
 	readonly #basePath: string;
 	readonly #apiKey: ApiKey;
+	readonly #modelHeaders: Readonly<Record<string, string>> | undefined;
 	readonly #headers: Record<string, string> | undefined;
 	readonly #fetch: FetchImpl;
 	readonly #timeoutMs: number;
@@ -427,6 +431,7 @@ export class NativeJudge implements Judge {
 		this.baseUrl = (options.baseUrl ?? typesafeBaseUrl()).replace(/\/+$/, "");
 		this.#basePath = options.basePath ?? "";
 		this.model = options.model ?? typesafeModel();
+		this.#modelHeaders = options.modelHeaders;
 		this.#headers = options.headers;
 		this.#fetch = options.fetch ?? fetch;
 		this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -638,6 +643,7 @@ export class NativeJudge implements Judge {
 		const endpoint = this.#endpoint(key);
 		const target = this.#wire.target(`${endpoint.baseUrl}${this.#basePath}`, this.model, endpoint.key);
 		const headers: Record<string, string> = {
+			...this.#modelHeaders,
 			...this.#headers,
 			...requestHeaders,
 			...(target.tokenHeader === undefined
@@ -646,7 +652,7 @@ export class NativeJudge implements Judge {
 			Accept: "application/json",
 			"Content-Type": "application/json",
 		};
-		if (this.provider === "github-copilot") applyCopilotIdentity(headers, requestHeaders);
+		if (this.provider === "github-copilot") applyCopilotIdentity(headers, this.#headers, this.#modelHeaders);
 		for (let attempt = 0; ; attempt++) {
 			signal?.throwIfAborted();
 			const timeout = AbortSignal.timeout(this.#timeoutMs);
@@ -688,14 +694,15 @@ export class NativeJudge implements Judge {
  */
 function applyCopilotIdentity(
 	headers: Record<string, string>,
-	requestHeaders: Readonly<Record<string, string>> | undefined,
+	callerHeaders: Readonly<Record<string, string>> | undefined,
+	modelHeaders: Readonly<Record<string, string>> | undefined,
 ): void {
-	const identity = resolveCopilotRequestIdentity(requestHeaders);
-	if (identity === undefined) return;
+	const identity =
+		resolveCopilotRequestIdentity(callerHeaders) ?? getHeaderCaseInsensitive(modelHeaders, "Copilot-Integration-Id");
 	for (const name of Object.keys(headers)) {
 		if (name.toLowerCase() === "copilot-integration-id") delete headers[name];
 	}
-	headers["Copilot-Integration-Id"] = identity;
+	if (identity !== undefined) headers["Copilot-Integration-Id"] = identity;
 }
 
 /**
@@ -714,6 +721,7 @@ export function createNativeJudge(model: Model, connection: NativeJudgeConnectio
 	}
 	return new NativeJudge({
 		...connection,
+		modelHeaders: model.headers,
 		api: model.api,
 		provider: model.provider,
 		model: model.requestModelId ?? model.id,

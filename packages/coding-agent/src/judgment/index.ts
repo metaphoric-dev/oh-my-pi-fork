@@ -884,7 +884,7 @@ export class ChainJudge implements Judge {
 		const apiKey = this.#deps.registry.resolver(model, this.#deps.sessionId);
 		if (isJudgmentApi(model.api)) {
 			const headers = await this.#deps.registry.resolveModelHeaders(model, signal);
-			const judge = createNativeJudge(model, { apiKey, headers });
+			const judge = createNativeJudge({ ...model, headers }, { apiKey });
 			const registry = this.#deps.registry;
 			return withCandidateSignal(
 				nativeJudge(

@@ -93,10 +93,9 @@ export async function handleSystemOne(
 	try {
 		// Registered models carry their configured headers (Copilot API identity, models.yml
 		// overrides) only behind `resolveHeaders`; chat routes resolve them in `stream`.
-		const { headers } = await withResolvedHeaders(model, controller.signal);
-		const judge = createNativeJudge(model, {
+		const resolvedModel = await withResolvedHeaders(model, controller.signal);
+		const judge = createNativeJudge(resolvedModel, {
 			apiKey: buildGatewayApiKeyResolver(bootOpts, model, sessionId, apiKey, controller.signal, "systemone", peer),
-			headers,
 			fetch: bootOpts.fetch,
 		});
 		const result = await judge.judge(parsed.request, {
