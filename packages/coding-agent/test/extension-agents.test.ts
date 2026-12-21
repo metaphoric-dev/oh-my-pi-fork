@@ -40,6 +40,7 @@ import {
 } from "@oh-my-pi/pi-coding-agent/task/session-observer-registry";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { Snowflake } from "@oh-my-pi/pi-utils";
+import { toolSession as makeToolSession } from "./helpers/Ucodingagen5";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
 function assistant(text: string, tool?: string): AssistantMessage {
@@ -564,6 +565,60 @@ describe("ExtensionContext.startAgent", () => {
 		expect(IrcBus.global().hasReceiver("Refused")).toBe(false);
 		const artifacts = session!.sessionManager.getSessionFile()!.slice(0, -6);
 		expect(fs.existsSync(path.join(artifacts, "Refused.jsonl"))).toBe(false);
+		gate.resolve("done");
+	});
+
+	it.each(["cancel", "proc"] as const)(
+		"targets the new agent by id through %s when another job holds its name",
+		async action => {
+			await start();
+			const gate = Promise.withResolvers<string>();
+			const held = ctx.startAsyncJob!("review changes", () => gate.promise);
+			const manager = session!.asyncJobManager!;
+			const agent = gated();
+			const aborted = Promise.withResolvers<void>();
+			const { id, jobId } = await ctx.startAgent!({ name: held }, run => {
+				run.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+				return agent.run(run);
+			});
+			if (action === "cancel") {
+				expect(session!.cancelAsyncJob(id)).toBe(true);
+			} else {
+				const tools = makeToolSession(tempDir, {
+					getAgentId: () => "Main",
+					asyncJobManager: manager,
+					agentRegistry: AgentRegistry.global(),
+					agentLifecycle: () => AgentLifecycleManager.global(),
+					settings: Settings.isolated({ "launch.enabled": false }),
+				});
+				await InternalUrlRouter.instance().write(`proc://${id}/kill`, "", { session: tools });
+			}
+			expect(manager.getJob(held)?.status).toBe("running");
+			expect(manager.getJob(jobId)?.status).toBe("cancelled");
+			await aborted.promise;
+			gate.resolve("done");
+		},
+	);
+
+	it("retries a name claimed during registration before invoking the first turn", async () => {
+		await start();
+		const manager = session!.asyncJobManager!;
+		const gate = Promise.withResolvers<string>();
+		const stop = AgentRegistry.global().onChange(event => {
+			if (event.type === "registered" && event.ref.id === "Late") {
+				manager.register("extension", "late job", async () => ({ text: await gate.promise }), { id: "Late" });
+			}
+		});
+		const turns: string[] = [];
+		const { id, jobId } = await ctx.startAgent!({ name: "Late" }, async run => {
+			turns.push(run.id);
+			return "done";
+		});
+		stop();
+		expect(id).toBe(jobId);
+		expect(turns).toEqual([jobId]);
+		expect(AgentRegistry.global().get("Late")).toBeUndefined();
+		expect(fs.existsSync(path.join(session!.sessionFile!.slice(0, -6), "Late.jsonl"))).toBe(false);
 		gate.resolve("done");
 	});
 

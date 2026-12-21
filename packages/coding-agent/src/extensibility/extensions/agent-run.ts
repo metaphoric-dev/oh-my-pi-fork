@@ -64,7 +64,7 @@ export interface ExtensionAgentAccess {
 export interface ExtensionAgentHost extends ExtensionJobHost, ExtensionAgentAccess {
 	manager: Pick<AsyncJobManagerApi, "register" | "cancel" | "getJob" | "onJobSettled">;
 	/** The owner's session: its file places the transcript, its backend stores it, and it saves capped-result artifacts. */
-	sessionManager: Pick<SessionManager, "saveArtifact" | "getSessionFile" | "getStorage">;
+	sessionManager: Pick<SessionManager, "saveArtifact" | "getSessionFile" | "getSessionId" | "getStorage">;
 	cwd: string;
 	/** Run `close` when the owner's session shuts down; returns the unregister. */
 	onTeardown(close: () => Promise<void>): () => void;
@@ -95,13 +95,27 @@ export async function startExtensionAgent(
 	spec: ExtensionAgentSpec,
 	run: (agent: ExtensionAgentRunContext) => Promise<string>,
 ): Promise<ExtensionAgentStarted> {
+	await host.outputManager.reserve(host.registry.list().map(ref => ref.id));
+	for (;;) {
+		const id = await host.outputManager.allocate(spec.name);
+		if (host.manager.getJob(id) || host.registry.get(id)) continue;
+		const started = await tryStartExtensionAgent(host, spec, run, id);
+		if (started) return started;
+	}
+}
+
+/** A name can be claimed while opening its transcript or by a synchronous registration listener. */
+async function tryStartExtensionAgent(
+	host: ExtensionAgentHost,
+	spec: ExtensionAgentSpec,
+	run: (agent: ExtensionAgentRunContext) => Promise<string>,
+	id: string,
+): Promise<ExtensionAgentStarted | undefined> {
 	const { registry, manager, ownerId } = host;
 	const agent = (spec.agent && extensionJobText(spec.agent)) || "external";
 	const description = (spec.description && extensionJobText(spec.description)) || undefined;
 	const model = (spec.model && extensionJobText(spec.model)) || undefined;
 
-	await host.outputManager.reserve(registry.list().map(ref => ref.id));
-	const id = await host.outputManager.allocate(spec.name);
 	const ownerSessionFile = host.sessionManager.getSessionFile();
 	// Where a spawned subagent's transcript goes: the owner's session folder.
 	const sessionFile = ownerSessionFile ? path.join(ownerSessionFile.slice(0, -6), `${id}.jsonl`) : null;
@@ -153,7 +167,7 @@ export async function startExtensionAgent(
 	);
 	if (!ref) {
 		await discardTranscript();
-		throw new Error(`Agent id "${id}" is already registered.`);
+		return undefined;
 	}
 
 	/** Time spent in turns, not idle between them: what `durationMs` reports. */
@@ -558,6 +572,13 @@ export async function startExtensionAgent(
 		}
 	};
 
+	const rollback = async (): Promise<void> => {
+		phase = "closed";
+		detachReceiver();
+		unsubscribe();
+		registry.unregister(id, ref);
+		await discardTranscript();
+	};
 	let firstJobId: string;
 	try {
 		detachReceiver = host.bus().attachReceiver(id, receive);
@@ -569,13 +590,13 @@ export async function startExtensionAgent(
 			if (phase === "idle") killAfterTurn();
 			else if (phase === "running" && turnJobId !== undefined) manager.cancel(turnJobId);
 		});
+		if (manager.getJob(id)) {
+			await rollback();
+			return undefined;
+		}
 		firstJobId = startTurn(run);
 	} catch (error) {
-		phase = "closed";
-		detachReceiver();
-		unsubscribe();
-		registry.unregister(id, ref);
-		await discardTranscript();
+		await rollback();
 		throw error;
 	}
 	// Agents between turns have no job a teardown would abort; close them with the session.
