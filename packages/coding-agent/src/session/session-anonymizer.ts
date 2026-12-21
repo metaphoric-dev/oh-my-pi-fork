@@ -1420,13 +1420,24 @@ export class SessionAnonymizer {
 	 * Walk an omp-defined object: ruled fields by rule, unknown fields opaque under a tokenized key.
 	 * `fromTool` marks built-in tool details, whose writer cannot be verified from the transcript.
 	 */
-	#struct(object: JsonObject, fromTool = false): JsonObject {
+	#struct(object: JsonObject, fromTool = false, limitPath?: readonly string[]): JsonObject {
 		// Real tool-call ids, so execution-log entries (which extensions can spoof) only keep ids that exist.
 		if (!fromTool && TOOL_CALL_TYPES[String(object.type)] === true && typeof object.id === "string") {
 			this.#toolCallIds.add(object.id);
 		}
 		const out: JsonObject = {};
 		for (const [key, value] of Object.entries(object)) {
+			// Only details.meta.limits.resultLimit.requested is a count. Other payloads stay opaque.
+			if (key === limitPath?.[0]) {
+				if (limitPath.length > 1 && isRecord(value)) {
+					out[key] = this.#struct(value, true, limitPath.slice(1));
+					continue;
+				}
+				if (limitPath.length === 1 && typeof value === "number" && Number.isFinite(value) && value > 0) {
+					out[key] = value;
+					continue;
+				}
+			}
 			const rule = Object.hasOwn(FIELD_RULES, key) ? FIELD_RULES[key] : undefined;
 			if (rule === undefined) out[this.placeholder(key)] = this.#opaque(value);
 			else out[key] = this.#field(rule, value, object, key, fromTool);
@@ -1560,7 +1571,7 @@ export class SessionAnonymizer {
 			case "details":
 				// Built-in tools write their own details; anything else is an extension payload.
 				return parent.role === "toolResult" && isBuiltinTool(parent.toolName) && isRecord(value)
-					? this.#struct(value, true)
+					? this.#struct(value, true, ["meta", "limits", "resultLimit", "requested"])
 					: this.#opaque(value);
 			case "data":
 				// omp's execution log mirrors the tool call; every other custom entry is extension state.

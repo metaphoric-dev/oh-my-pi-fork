@@ -213,6 +213,26 @@ describe("SessionAnonymizer", () => {
 		expect(at(titled, "completion", "reply")).toMatch(redacted("\\d+"));
 	});
 
+	test("keeps numeric requested counts only in built-in result limit metadata", () => {
+		const exported = (requested: unknown, toolName = "glob") =>
+			msg({
+				role: "toolResult",
+				toolName,
+				details: { requested: 123456, meta: { limits: { resultLimit: { reached: 200, requested } } } },
+			});
+		const clamped = exported(400);
+		expect(at(clamped, "message", "details", "meta", "limits", "resultLimit")).toEqual({
+			reached: 200,
+			requested: 400,
+		});
+		expectAbsent(json(clamped, exported("hunter2"), exported(987654, "extension")), ["123456", "hunter2", "987654"]);
+		for (const invalid of ["hunter2", 0, -1]) {
+			expect(
+				at(exported(invalid), "message", "details", "meta", "limits", "resultLimit", "requested"),
+			).toBeUndefined();
+		}
+	});
+
 	test("keeps declared tool-result detail flags and edit error kinds, replacing values outside the vocabulary", () => {
 		const bash = msg({ role: "toolResult", toolName: "bash", details: { wallTimeNoticeEmitted: false } });
 		expect(at(bash, "message", "details")).toEqual({ wallTimeNoticeEmitted: false });
