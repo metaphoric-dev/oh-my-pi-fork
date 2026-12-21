@@ -16,6 +16,7 @@ import {
 	createRoot,
 	effect,
 	type JSXNode,
+	type KeyEvent,
 	nativeRendering,
 	nativeSupports,
 	type Signal,
@@ -564,6 +565,16 @@ export class AppFrame {
 
 	/** The prepaint's emergency key handler, held from adoption until the mode's own keys exist. */
 	#startupKeys: ((replay?: boolean) => void) | undefined;
+	readonly #startupShortcuts: KeyEvent[] = [];
+
+	deferStartupShortcut(key: KeyEvent): void {
+		this.#startupShortcuts.push(key);
+	}
+
+	replayStartupShortcuts(): void {
+		for (const key of this.#startupShortcuts.splice(0)) this.shell.input({ type: "key", key });
+	}
+
 	/** The last bar control clicked while the bar was a startup prediction. */
 	#startupClick: { readonly act: ComposerBarAction; readonly value: string | undefined } | undefined;
 
@@ -582,6 +593,7 @@ export class AppFrame {
 		this.#startupKeys = undefined;
 		this.#startupClick = undefined;
 		release?.(options?.replay);
+		if (!options?.replay) this.#startupShortcuts.length = 0;
 		if (click && options?.replay) this.#barLive.peek()?.actions[click.act](click.value);
 	}
 	#statusPreview: ((attachment: StatusAttachment | undefined) => UiNode) | undefined;

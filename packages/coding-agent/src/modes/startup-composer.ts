@@ -155,9 +155,19 @@ function startFrame(options: PrepaintComposerOptions) {
 		deferred.push(event);
 		return true;
 	});
+	// Both renderers offer keys here only after the composer and its editor declined them.
+	const removeShortcuts = frame.shell.addGlobalKeyHandler(key => {
+		if (key.kind === "release") return false;
+		frame.deferStartupShortcut(key);
+		return true;
+	});
 	const releaseKeys = (replay?: boolean) => {
 		removeStartupKeys();
-		if (replay) for (const event of deferred) frame.shell.input(event);
+		try {
+			if (replay) for (const event of deferred) frame.shell.input(event);
+		} finally {
+			removeShortcuts();
+		}
 		deferred.length = 0;
 	};
 	const started = frame.start({

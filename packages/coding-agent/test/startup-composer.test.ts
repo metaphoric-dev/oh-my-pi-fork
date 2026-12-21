@@ -401,6 +401,57 @@ describe("startup prepaint frame", () => {
 		expect(mode.composer.text()).toBe("");
 	});
 
+	it.each([false, true])("opens the temporary model picker once for prepaint Alt+P (Tern=%s)", async tern => {
+		const lease = await prepaint({ tern });
+		term.press("alt+p");
+		term.type("ab");
+		term.press("left");
+		term.type("c");
+		await term.settle();
+		expect(lease.frame.composer.text()).toBe("acb");
+		const { mode } = await adopt(lease);
+		const picker = vi.spyOn(mode, "showModelSelector");
+		await mode.init({ suppressWelcomeIntro: true });
+		expect(picker).toHaveBeenCalledTimes(1);
+		expect(picker).toHaveBeenCalledWith({ temporaryOnly: true });
+		expect(mode.composer.text()).toBe("acb");
+	});
+
+	it("delivers a shortcut after startup paste to the initialized extension while dialog keys stay live", async () => {
+		const lease = await prepaint();
+		term.paste("draft");
+		term.type("!");
+		term.feed("\x1bp");
+		await term.settle();
+		const { mode, session } = await adopt(lease);
+		const picker = vi.spyOn(mode, "showModelSelector");
+		const subscribe = vi.spyOn(session, "subscribe");
+		const initHooks = mode.initHooksAndCustomTools.bind(mode);
+		const shortcuts: string[] = [];
+		vi.spyOn(mode, "initHooksAndCustomTools").mockImplementation(async () => {
+			await initHooks();
+			expect(mode.composer.text()).toBe("draft!");
+			const ui = mode.getToolUIContext()!;
+			ui.onTerminalInput(data => {
+				if (data !== "\x1bp") return;
+				expect(subscribe).toHaveBeenCalled();
+				shortcuts.push(data);
+				return { consume: true };
+			});
+			const answer = ui.input("Startup question");
+			await term.waitFor(() => screen().includes("Startup question"));
+			term.type("yes");
+			term.press("enter");
+			expect(await answer).toBe("yes");
+			expect(shortcuts).toEqual([]);
+			subscribe.mockClear();
+		});
+		await mode.init({ suppressWelcomeIntro: true });
+		expect(shortcuts).toEqual(["\x1bp"]);
+		expect(picker).not.toHaveBeenCalled();
+		expect(mode.composer.text()).toBe("draft!");
+	});
+
 	it("keeps submit gated during initialization, then dispatches with steer", async () => {
 		const lease = await prepaint();
 		const { mode, session } = await adopt(lease);

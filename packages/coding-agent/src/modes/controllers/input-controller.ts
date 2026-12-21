@@ -705,14 +705,12 @@ export class InputController {
 	 * interception (link hints, enhanced paste) and draft tracking. Re-running replaces the
 	 * earlier wiring.
 	 */
-	setupKeyHandlers(): void {
+	setupKeyHandlers(replayStartupEdits?: () => void): void {
 		for (const remove of this.#keyHooks.splice(0)) remove();
 		const composer = this.ctx.composer;
 		this.#draftText ??= composer.text();
 		this.#keyHooks.push(
-			composer.addKeyHandler(key => this.#onComposerKey(key)),
 			composer.addPasteHandler(paste => this.#onComposerPaste(paste)),
-			this.ctx.addGlobalKeyHandler(key => this.#onGlobalKey(key)),
 			this.ctx.interceptInput(event => this.#stagePendingPaste(event)),
 			// Newest interceptor first: a tag letter typed in link-hint mode reaches nothing else.
 			this.ctx.interceptInput(event => this.#handleLinkHintInput(event)),
@@ -764,8 +762,14 @@ export class InputController {
 			this.ctx.keybindings.keysFor("app.stt.pushToTalk").map(canonicalKeyId),
 			this.ctx.dictationSpaceHold(composer),
 		);
-		this.registerExtensionShortcuts();
 		this.#setupEnhancedPaste();
+		// Inspect startup pastes and apply their trailing edits before app bindings can claim shortcuts.
+		replayStartupEdits?.();
+		this.#keyHooks.push(
+			composer.addKeyHandler(key => this.#onComposerKey(key)),
+			this.ctx.addGlobalKeyHandler(key => this.#onGlobalKey(key)),
+		);
+		this.registerExtensionShortcuts();
 	}
 
 	/**

@@ -2584,9 +2584,8 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.syncComposerShape();
 		this.#effect(() => this.composer.setFaint(this.#extensionUiController.askHoldsKeys()));
 
-		this.#inputController.setupKeyHandlers();
+		this.#inputController.setupKeyHandlers(() => this.#frame.releaseStartupInput({ replay: true }));
 		this.#inputController.setupEditorSubmitHandler();
-		this.#frame.releaseStartupInput({ replay: true });
 		if (this.#eventBus) {
 			this.#observerRegistry.subscribeToEventBus(this.#eventBus, this.#subagentEventBus ?? this.#eventBus);
 		}
@@ -2823,6 +2822,7 @@ export class InteractiveMode implements InteractiveModeContext {
 
 		// Everything is wired: lift the bootstrap submit gate set in the constructor.
 		this.composer.setDisableSubmit(false);
+		this.#frame.replayStartupShortcuts();
 		this.#idleMaintenanceActivity.ready = true;
 		if (!options.suppressWelcomeIntro) this.playWelcomeIntro();
 		this.syncIdleMaintenanceView();
