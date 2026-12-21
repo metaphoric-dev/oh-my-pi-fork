@@ -992,6 +992,7 @@ async function focusTextEntryTarget(
 					removeEventListener?(type: "focus", listener: () => void): void;
 					getRootNode(): {
 						activeElement?: {
+							readOnly?: boolean;
 							isContentEditable?: boolean;
 							namespaceURI?: string;
 							localName?: string;
@@ -1050,6 +1051,7 @@ async function focusTextEntryTarget(
 						!replacing &&
 						tookFocus &&
 						!!active &&
+						!active.readOnly &&
 						!active.contains(node) &&
 						// A modal dialog is no picker field: it makes the target inert. Its root is the active
 						// element's own, which the page-level modal check cannot see into when it is a shadow root.

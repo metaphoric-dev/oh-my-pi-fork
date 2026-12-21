@@ -417,6 +417,20 @@ return {
 		});
 	}, 40_000);
 
+	test("refuses read-only picker handoffs before sending keys and accepts an editable picker", async () => {
+		const html = `<!doctype html><input id="source" onfocus="document.querySelector('#picker').focus()">
+<input id="picker" readonly><input id="other" onfocus="document.querySelector('textarea').focus()">
+<textarea readonly></textarea><script>window.keys = []; document.onkeydown = event => window.keys.push(event.key);</script>`;
+		const code = `const type = selector => tab.type(selector, "a").then(() => true, () => false);
+const input = await type("#source");
+const area = await type("#other");
+const keys = await tab.evaluate(() => window.keys);
+await tab.evaluate(() => { document.querySelector("#picker").readOnly = false; });
+await tab.type("#source", "b");
+return { input, area, keys, value: await tab.value("#picker") };`;
+		expect(await runInTab(html, code, 25)).toEqual({ input: false, area: false, keys: [], value: "b" });
+	}, 40_000);
+
 	test("refuses typing into an inert field while another field already holds focus", async () => {
 		// Focus another field held before the target was focused is no picker handoff: the target never took it.
 		const html = `<!doctype html><input id="other"><div inert><input id="name"></div>
