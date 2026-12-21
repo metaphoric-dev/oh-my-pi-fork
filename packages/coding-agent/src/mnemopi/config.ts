@@ -1,8 +1,7 @@
-import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { MnemopiOptions } from "@oh-my-pi/pi-mnemopi";
-import { $envExact, getMemoriesDir, logger, withLoopPhase } from "@oh-my-pi/pi-utils";
+import { $envExact, getMemoriesDir, logger, openSqliteReader, withLoopPhase } from "@oh-my-pi/pi-utils";
 import type { Settings } from "../config/settings";
 import { expandTilde } from "../tools/path-utils";
 
@@ -267,23 +266,7 @@ export function extendRecallWithLegacyBanks(
 
 function bankOnlyHasCwd(dbPath: string, cwd: string): boolean {
 	try {
-		try {
-			return probeBankCwd(dbPath, cwd, true);
-		} catch (error) {
-			if (!(error instanceof Error) || !("code" in error) || error.code !== "SQLITE_CANTOPEN") throw error;
-			// Recreate missing WAL sidecars without ignoring concurrent WAL rows or
-			// creating a database that has disappeared since directory enumeration.
-			return probeBankCwd(dbPath, cwd, false);
-		}
-	} catch (error) {
-		logger.debug("Mnemopi: legacy bank probe failed", { dbPath, error: String(error) });
-		return false;
-	}
-}
-
-function probeBankCwd(dbPath: string, cwd: string, readonly: boolean): boolean {
-	const db = new Database(dbPath, readonly ? { readonly: true } : { readwrite: true, create: false });
-	try {
+		using db = openSqliteReader(dbPath);
 		// "Safe" = no row with a different/missing cwd AND at least one matching row. Both probes stop at
 		// the first hit, and CASE skips the matching probe once an unsafe row disqualifies the bank.
 		using statement = db.prepare<{ safe: number }, [string]>(`
@@ -294,8 +277,9 @@ function probeBankCwd(dbPath: string, cwd: string, readonly: boolean): boolean {
 		`);
 		const row = statement.get(cwd);
 		return row?.safe === 1;
-	} finally {
-		db.close();
+	} catch (error) {
+		logger.debug("Mnemopi: legacy bank probe failed", { dbPath, error: String(error) });
+		return false;
 	}
 }
 

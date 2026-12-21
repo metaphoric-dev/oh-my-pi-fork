@@ -86,6 +86,33 @@ describe("extendRecallWithLegacyBanks (#2412)", () => {
 });
 
 describe("legacy WAL bank recall (#16694)", () => {
+	it("recalls a matching bank after a brief exclusive WAL lock", async () => {
+		const cwd = rootDir.join("projects", "locked");
+		createBankFixture("locked", [{ cwd }]);
+		const bankPath = path.join(banksDir, "locked", "mnemopi.db");
+		const writer = Bun.spawn(
+			[
+				process.execPath,
+				"-e",
+				`
+import { Database } from "bun:sqlite";
+const db = new Database(process.argv.at(-1));
+db.exec("PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; BEGIN EXCLUSIVE");
+process.stdout.write("locked");
+await Bun.sleep(250);
+db.exec("COMMIT");
+db.close();`,
+				bankPath,
+			],
+			{ stdout: "pipe", stderr: "inherit" },
+		);
+		const { value } = await writer.stdout.getReader().read();
+		expect(new TextDecoder().decode(value)).toBe("locked");
+		const recalled = extendRecallWithLegacyBanks(["active"], mainDbPath, cwd);
+		expect(await writer.exited).toBe(0);
+		expect(recalled).toContain("locked");
+	});
+
 	it("does not create databases in empty bank directories", async () => {
 		await using dir = await TempDir.create("mnemopi-missing-bank-");
 		const bankDir = dir.join("banks", "empty");
@@ -114,7 +141,7 @@ describe("legacy WAL bank recall (#16694)", () => {
 		expect(extendRecallWithLegacyBanks(["active"], dir.join("mnemopi.db"), cwd)).toContain("legacy");
 	});
 
-	it("does not recall a bank with another cwd in a live WAL", async () => {
+	it("stops recalling a bank when a foreign cwd appears in its live WAL", async () => {
 		await using dir = await TempDir.create("mnemopi-live-wal-");
 		const bankDir = dir.join("banks", "legacy");
 		await fs.mkdir(bankDir, { recursive: true });
@@ -126,6 +153,7 @@ describe("legacy WAL bank recall (#16694)", () => {
 			db.exec("CREATE TABLE working_memory (metadata_json TEXT)");
 			db.run("INSERT INTO working_memory VALUES (?)", [JSON.stringify({ cwd })]);
 			db.query("PRAGMA wal_checkpoint(TRUNCATE)").all();
+			expect(extendRecallWithLegacyBanks(["active"], dir.join("mnemopi.db"), cwd)).toContain("legacy");
 			db.run("INSERT INTO working_memory VALUES (?)", [JSON.stringify({ cwd: dir.join("other") })]);
 			expect(extendRecallWithLegacyBanks(["active"], dir.join("mnemopi.db"), cwd)).not.toContain("legacy");
 		} finally {
