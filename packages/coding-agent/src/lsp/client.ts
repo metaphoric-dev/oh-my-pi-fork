@@ -20,6 +20,7 @@ import { findRepoRoot } from "../capability/fs";
 import { getIdleTimeoutMs } from "./config";
 import { applyWorkspaceEdit, type ExecutedWorkspaceChange, flattenWorkspaceTextEdits } from "./edits";
 import { getLspmuxCommand, isLspmuxSupported } from "./lspmux";
+import { activateVenv } from "../eval/py/runtime";
 import { daemonClient } from "../daemon/client";
 import type { DaemonTunnel } from "../daemon/protocol";
 import { workerEnvFromParent } from "../subprocess/worker-client";
@@ -276,19 +277,22 @@ async function connectSharedLspTransport(opts: {
 	args: string[];
 	cwd: string;
 	env?: Record<string, string>;
+	venv?: string;
 	initializationOptions: unknown;
 	signal?: AbortSignal;
 }): Promise<LspTransport | null> {
 	try {
 		const daemon = await daemonClient();
 		if (daemon.welcome.caps[LSP_MODULE_KIND] !== LSP_MODULE_VERSION) return null;
+		const spawnEnv = workerEnvFromParent(opts.env);
+		const env = opts.venv ? { ...opts.env, ...activateVenv(spawnEnv, opts.venv) } : opts.env;
 		const params: LspUnitParams = {
 			command: opts.command,
 			args: opts.args,
 			cwd: opts.cwd,
-			env: opts.env,
+			env,
 			initializationOptions: opts.initializationOptions,
-			spawnEnv: workerEnvFromParent(opts.env),
+			spawnEnv,
 		};
 		// `acquire` and `open` are quick and not abortable: an abandoned answer would leave a
 		// reservation or lease this process can never drop. Abort is checked between steps.
@@ -1730,16 +1734,13 @@ export function clearInitializationFailure(config: ServerConfig, cwd: string): v
 }
 
 /**
- * Environment that activates the Python virtual environment in `dir` (`.venv` or
- * `venv`), as `source <venv>/bin/activate` would. Python servers analyze against the
+ * Find the project virtual environment in `dir` (`.venv` or `venv`). Python servers analyze against the
  * interpreter they find on PATH; pyright does not look for a project venv on its own.
  */
-async function virtualEnvOverlay(dir: string): Promise<Record<string, string> | undefined> {
+async function projectVenv(dir: string): Promise<string | undefined> {
 	for (const name of [".venv", "venv"]) {
 		const venv = path.join(dir, name);
-		if (!(await Bun.file(path.join(venv, "pyvenv.cfg")).exists())) continue;
-		const bin = path.join(venv, process.platform === "win32" ? "Scripts" : "bin");
-		return { VIRTUAL_ENV: venv, PATH: [bin, Bun.env.PATH].filter(Boolean).join(path.delimiter) };
+		if (await Bun.file(path.join(venv, "pyvenv.cfg")).exists()) return venv;
 	}
 	return undefined;
 }
@@ -1824,25 +1825,26 @@ export async function getOrCreateClient(
 		const wrapped = isLspmuxSupported(baseCommand)
 			? await getLspmuxCommand(baseCommand, baseArgs)
 			: { command: baseCommand, args: baseArgs };
-		const { command, args } = wrapped;
-		const venvEnv = await virtualEnvOverlay(cwd);
-		const env = venvEnv ? { ...wrapped.env, ...venvEnv } : wrapped.env;
+		const { command, args, env } = wrapped;
+		const venv = await projectVenv(cwd);
 
 		// Prefer the daemon-shared server unless an external lspmux wrapper is
 		// already multiplexing this command. Any shared-path failure falls back
 		// to a private spawn so LSP never regresses on daemon trouble.
-		const sharedProc =
+		let proc =
 			isSharedLspEnabled() && command === baseCommand
-				? await connectSharedLspTransport({ command, args, cwd, env, initializationOptions, signal })
+				? await connectSharedLspTransport({ command, args, cwd, env, venv, initializationOptions, signal })
 				: null;
-		const proc =
-			sharedProc ??
-			ptree.spawn([command, ...args], {
+		if (!proc) {
+			const spawnEnv = env || venv ? { ...Bun.env, ...env } : undefined;
+			if (spawnEnv && venv) activateVenv(spawnEnv, venv);
+			proc = ptree.spawn([command, ...args], {
 				cwd,
 				stdin: "pipe",
 				detached: process.platform !== "win32",
-				env: env ? { ...Bun.env, ...env } : undefined,
+				env: spawnEnv,
 			});
+		}
 
 		const projectLoad = createProjectLoad();
 		const client: LspClient = {

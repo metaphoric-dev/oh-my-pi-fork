@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { activateVenv } from "@oh-my-pi/pi-coding-agent/eval/py/runtime";
 import { getOrCreateClient, sendRequest, shutdownAll } from "@oh-my-pi/pi-coding-agent/lsp/client";
 import { configCache, getConfig } from "@oh-my-pi/pi-coding-agent/lsp/config";
 import { TempDir } from "@oh-my-pi/pi-utils";
@@ -50,4 +51,19 @@ test("starts servers with the project's .venv activated", async () => {
 	expect(String(PATH).split(path.delimiter)[0]).toBe(
 		path.join(venv, process.platform === "win32" ? "Scripts" : "bin"),
 	);
+});
+
+test("Windows servers inherit one Path with the project Scripts first, even with competing spellings", () => {
+	const venv = "C:\\project\\.venv";
+	const env: Record<string, string> = { Path: "C:\\Python;C:\\Windows", PATH: "C:\\stale", SystemRoot: "C:\\Windows" };
+	const overlay = activateVenv(env, venv, undefined, "win32");
+	const expected = { VIRTUAL_ENV: venv, Path: "C:\\project\\.venv\\Scripts;C:\\Python;C:\\Windows" };
+	expect(env).toEqual({ ...expected, SystemRoot: "C:\\Windows" });
+	expect(overlay).toEqual(expected);
+});
+
+test("POSIX servers keep unrelated Path variables and avoid an empty search entry without PATH", () => {
+	const env: Record<string, string> = { Path: "unrelated" };
+	activateVenv(env, "/project/venv", undefined, "linux");
+	expect(env).toEqual({ Path: "unrelated", VIRTUAL_ENV: "/project/venv", PATH: "/project/venv/bin" });
 });

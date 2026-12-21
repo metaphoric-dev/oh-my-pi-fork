@@ -104,8 +104,11 @@ function normalizeEnvKey(key: string): string {
 }
 
 /** The key `env` stores PATH under: `PATH`, or on Windows whatever casing it already uses. */
-export function resolvePathKey(env: Record<string, string | undefined>): string {
-	if (!CASE_INSENSITIVE_ENV) return "PATH";
+export function resolvePathKey(
+	env: Record<string, string | undefined>,
+	platform: NodeJS.Platform = process.platform,
+): string {
+	if (platform !== "win32") return "PATH";
 	const match = Object.keys(env).find(candidate => candidate.toLowerCase() === "path");
 	return match ?? "PATH";
 }
@@ -224,15 +227,33 @@ function applyVenvEnv(
 	binDir: string,
 ): Record<string, string | undefined> {
 	const env = { ...baseEnv };
-	env.VIRTUAL_ENV = venvPath;
-	const pathKey = resolvePathKey(env);
-	const currentPath = env[pathKey];
-	env[pathKey] = currentPath ? `${binDir}${path.delimiter}${currentPath}` : binDir;
+	activateVenv(env, venvPath, binDir);
 	return env;
 }
 
-function venvBinDir(venvPath: string): string {
-	return process.platform === "win32" ? path.join(venvPath, "Scripts") : path.join(venvPath, "bin");
+/** Activate a venv in a fresh spawn map and return only the activation keys for server identity. */
+export function activateVenv(
+	env: Record<string, string | undefined>,
+	venvPath: string,
+	binDir?: string,
+	platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+	const pathKey = resolvePathKey(env, platform);
+	if (platform === "win32") {
+		for (const key of Object.keys(env)) {
+			if (key !== pathKey && key.toLowerCase() === "path") delete env[key];
+		}
+	}
+	const bin = binDir ?? venvBinDir(venvPath, platform);
+	const delimiter = platform === "win32" ? path.win32.delimiter : path.posix.delimiter;
+	const currentPath = env[pathKey];
+	const overlay = { VIRTUAL_ENV: venvPath, [pathKey]: currentPath ? `${bin}${delimiter}${currentPath}` : bin };
+	Object.assign(env, overlay);
+	return overlay;
+}
+
+function venvBinDir(venvPath: string, platform: NodeJS.Platform = process.platform): string {
+	return platform === "win32" ? path.win32.join(venvPath, "Scripts") : path.posix.join(venvPath, "bin");
 }
 
 function detectExplicitVenv(pythonPath: string): { venvPath: string; binDir: string } | undefined {
