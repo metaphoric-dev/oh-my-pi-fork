@@ -16,7 +16,10 @@ import {
 } from "@oh-my-pi/pi-catalog/model-cache";
 import { fingerprintStaticModels, resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
 import { type GeneratedProvider, getBundledModels, getBundledProviders } from "@oh-my-pi/pi-catalog/models";
-import { modelsDevCatalogFallback } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import {
+	githubCopilotModelManagerOptions,
+	modelsDevCatalogFallback,
+} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
 import type { FetchImpl, Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import { VERSION } from "@oh-my-pi/pi-utils";
 import { removeWithRetries } from "../../utils/src/temp";
@@ -132,6 +135,32 @@ const policyRows = () =>
 		dbPath,
 		`SELECT materialization_policy AS policy FROM model_cache WHERE provider_id = '${P}' ORDER BY updated_at`,
 	).map(row => row.policy);
+
+it("removes retired Copilot models from offline reads and failed refresh rewrites while retaining account rows", async () => {
+	const provider = "github-copilot";
+	const options = {
+		...githubCopilotModelManagerOptions(),
+		cacheDbPath: dbPath,
+		cacheProviderId: provider,
+		fetchDynamicModels: async () => null,
+	};
+	const variant = { ...model("claude-opus-5-1m", provider), requestModelId: "claude-opus-5" };
+	writeModelCache(
+		provider,
+		Date.now(),
+		[model("gpt-5-mini", provider), variant, model("account-only", provider)],
+		true,
+		"pre-upgrade",
+		dbPath,
+	);
+	const offline = await resolveProviderModels(options, "offline");
+	const fallback = await resolveProviderModels(options, "online");
+	expect({
+		offline: offline.models.map(model => model.id),
+		fallback: fallback.models.map(model => model.id),
+		persisted: readIds(Date.now(), provider),
+	}).toEqual({ offline: ["account-only"], fallback: ["account-only"], persisted: ["account-only"] });
+});
 
 describe("model cache write churn", () => {
 	it("advances freshness of an unchanged refresh without rewriting the payload row", () => {

@@ -4947,6 +4947,7 @@ export function githubCopilotModelManagerOptions(config?: ProviderConfig): Model
 				: configuredBaseUrl;
 	let providerReferences: Map<string, ModelSpec<Api>> | undefined;
 	const getProviderReferences = () => (providerReferences ??= createBundledReferenceMap<Api>("github-copilot"));
+	const isAllowed = (id: string) => !isExcludedModel("github-copilot", id);
 	const resolveReference = createReferenceResolver(getProviderReferences);
 	return {
 		providerId: "github-copilot",
@@ -4955,6 +4956,7 @@ export function githubCopilotModelManagerOptions(config?: ProviderConfig): Model
 		// Discovery pre-applies the image fallback for omitted `supports.vision`.
 		dynamicInputAuthoritative: true,
 		dropCachedModelIdsOnStaticMismatch: COPILOT_CACHE_INVALIDATED_MODEL_IDS,
+		filterCachedModel: model => isAllowed(model.id) && (!model.requestModelId || isAllowed(model.requestModelId)),
 		// Wire identity constants, not credentials: lets the cache restore headers for unbundled ids.
 		restorableHeaderFallback: { ...COPILOT_API_HEADERS },
 		...(apiKey && {
@@ -4973,6 +4975,7 @@ export function githubCopilotModelManagerOptions(config?: ProviderConfig): Model
 					apiKey,
 					headers: COPILOT_DISCOVERY_HEADERS,
 					mapModel: (entry, defaults) => {
+						if (!isAllowed(defaults.id)) return null;
 						switch (copilotModelKind(entry)) {
 							case "chat":
 								return mapCopilotModel(
@@ -4995,7 +4998,7 @@ export function githubCopilotModelManagerOptions(config?: ProviderConfig): Model
 				// A real upstream id always wins over a synthesized variant with the same id.
 				const takenIds = new Set(models.map(model => model.id));
 				for (const variant of longContextVariants) {
-					if (!takenIds.has(variant.id)) {
+					if (!takenIds.has(variant.id) && isAllowed(variant.id)) {
 						takenIds.add(variant.id);
 						models.push(variant);
 					}

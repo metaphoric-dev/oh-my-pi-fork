@@ -79,6 +79,8 @@ export interface ModelManagerOptions<TApi extends Api = Api, TModelsDevPayload =
 	 * Set from the provider's `keep-bundled-names` catalog entry.
 	 */
 	keepStaticNames?: boolean;
+	/** Apply current roster policy even when the cached static fingerprint still matches. */
+	filterCachedModel?: (model: Pick<Model<Api>, "id" | "requestModelId">) => boolean;
 	/** Cached model ids whose presence forces refresh when the static or migration-policy fingerprint changes. */
 	dropCachedModelIdsOnStaticMismatch?: readonly string[];
 	/**
@@ -291,8 +293,10 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 		Boolean(options.modelsDev?.additiveOnly) && (bundledHash !== undefined || cacheStaticModels.length > 0);
 	const dynamicModelsAuthoritative = options.dynamicModelsAuthoritative ?? false;
 	const isAuthoritativeDynamicCache = dynamicModelsAuthoritative && (cache?.payloadAuthoritative ?? false);
+	const filterCache = (models: readonly Model<TApi>[]) =>
+		options.filterCachedModel ? models.filter(options.filterCachedModel) : models;
 	const restoredCache = restoreCachedModelHeaders(
-		cache?.models ?? [],
+		filterCache(cache?.models ?? []),
 		cacheStaticModels,
 		cache?.headerOmittedModelIds ?? [],
 		cache?.unrestorableHeaderModelIds ?? [],
@@ -479,7 +483,7 @@ export async function resolveProviderModels<TApi extends Api = Api, TModelsDevPa
 			const latestCache = readCacheForHeaderRestore<TApi>(cacheProviderId, ttlMs, now, dbPath);
 			const latestRestoredCache = latestCache
 				? restoreCachedModelHeaders(
-						latestCache.models,
+						filterCache(latestCache.models),
 						staticModels,
 						latestCache.headerOmittedModelIds,
 						latestCache.unrestorableHeaderModelIds,

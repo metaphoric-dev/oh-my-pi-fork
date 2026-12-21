@@ -9,7 +9,7 @@ import * as bundledReferences from "@oh-my-pi/pi-catalog/provider-models/bundled
 import { githubCopilotModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
 import { withTempDir } from "./helpers/ucatalog1";
 
-const opus = "claude-opus-5";
+const opus = "claude-opus-5.5";
 const longOpus = `${opus}-1m`;
 const price = { input_price: 500, output_price: 2500, cache_price: 50 };
 
@@ -37,6 +37,15 @@ function promptTier(base: number, long: number) {
 function host(...data: object[]) {
 	return githubCopilotModelManagerOptions({ apiKey: "copilot-test-key", fetch: async () => Response.json({ data }) });
 }
+
+it("excludes retired Copilot rows before generating long-context variants", async () => {
+	const models = await host(
+		row("claude-opus-5", 1_000_000, 64_000, undefined, contextTier(200_000, 936_000)),
+		row("gpt-5-mini", 128_000, 8192),
+		row("claude-opus-4.8", 200_000, 64_000),
+	).fetchDynamicModels?.();
+	expect(models?.map(model => model.id)).toEqual(["claude-opus-4.8"]);
+});
 
 // Unreviewed IDs avoid a model-scoped limits patch masking the response mapper.
 it("bounds default and long context independently using each billed tier's prompt or context ceiling", async () => {
