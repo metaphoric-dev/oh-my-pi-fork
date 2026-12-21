@@ -9,6 +9,7 @@ import type {
 } from "../../../../src/modes/view-model/overlays/model-hub";
 import { ModelHub } from "../../../../src/ui/overlays/pickers/model-hub";
 import { ModelHubState } from "../../../../src/ui/overlays/pickers/model-hub-state";
+import { compactionNotice } from "../../../../src/ui/styles/pickers/model-hub";
 import { type Driver, keyFromRaw, pickerSuite } from "./harness";
 
 const mk = (id: string, provider: string, reasoning = false, input: ("text" | "image")[] = ["text"]): Model =>
@@ -132,6 +133,25 @@ const DOWN = "\x1b[B";
 const RIGHT = "\x1b[C";
 
 describe("model hub flows the corpus does not record", () => {
+	test("compaction errors keep the model key and explanation on one plain row", () => {
+		const { hub, press } = makeHub(source, models, {
+			onCompactionPointChange: () => ({ kind: "error", message: "Project owns a\tb\n\x1b[31mc\x1b[0m limit" }),
+		});
+		try {
+			hub.clickSidebarEntry("roles");
+			press("k", "4", "0", "0", "k", ENTER);
+			const strip = hub.strip;
+			if (strip?.kind !== "name" || strip.purpose !== "compaction") throw new Error("Expected compaction field");
+			const notice = compactionNotice(hub, strip);
+			expect(notice.text).toMatch(/^Project owns a +b c limit$/);
+			expect(notice.style).toBe("error");
+			press("\x7f");
+			expect(compactionNotice(hub, strip).style).toBe("dim");
+		} finally {
+			hub.dispose();
+		}
+	});
+
 	test("Enter on a model offers its roles, assigning one offers its thinking levels", () => {
 		const assigned: string[] = [];
 		const { hub, press, roleStrip } = makeHub(source, models, {

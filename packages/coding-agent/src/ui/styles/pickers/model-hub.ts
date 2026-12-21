@@ -11,6 +11,7 @@ import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { UiNode } from "@oh-my-pi/pi-tui";
 import { defineRolePainter, type Hit, type PaintContext } from "@oh-my-pi/pi-tui/term/paint";
 import { defineRoleWidget } from "@oh-my-pi/pi-tui/term/widgets";
+import { singleLine, stripControl } from "@oh-my-pi/pi-tui/text/sanitize";
 import { padTo, truncate, visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
@@ -443,7 +444,7 @@ export function compactionNotice(
 	hub: ModelHubState,
 	strip: Extract<StripState, { purpose: "compaction" }>,
 ): { text: string; style: "error" | "warning" | "dim" } {
-	if (strip.error) return { text: strip.error, style: "error" };
+	if (strip.error) return { text: singleLine(stripControl(strip.error)), style: "error" };
 	if (strip.confirm && compactionConfirmPending(strip)) return { text: strip.confirm.message, style: "warning" };
 	const value = strip.field.text;
 	if (value.trim().length > 0) {
