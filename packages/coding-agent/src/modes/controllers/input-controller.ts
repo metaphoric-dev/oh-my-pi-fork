@@ -375,6 +375,8 @@ export class InputController {
 	#keyHooks: (() => void)[] = [];
 	/** Extension shortcuts by canonical key id; the composer consults them after the app bindings. */
 	#extensionShortcuts = new Map<string, () => void>();
+	#startupActions?: (() => void)[];
+
 	/**
 	 * Settles when the latest submission (Enter or the follow-up key) has passed its input hooks.
 	 * Each submission awaits the previous one's, so queue placement follows submission order.
@@ -700,12 +702,25 @@ export class InputController {
 		);
 	}
 
+	/** Keep dialog input live while composer actions wait for the draft and session listeners. */
+	#runWhenReady(action: () => void): void {
+		if (this.#startupActions) this.#startupActions.push(action);
+		else action();
+	}
+
+	releaseStartupActions(): void {
+		const actions = this.#startupActions;
+		this.#startupActions = undefined;
+		for (const action of actions ?? []) action();
+	}
+
 	/**
 	 * Wire the composer's key bindings and paste handling, the app-wide shortcuts, input
 	 * interception (link hints, enhanced paste) and draft tracking. Re-running replaces the
 	 * earlier wiring.
 	 */
-	setupKeyHandlers(): void {
+	setupKeyHandlers(options: { starting?: boolean } = {}): void {
+		if (options.starting) this.#startupActions = [];
 		for (const remove of this.#keyHooks.splice(0)) remove();
 		const composer = this.ctx.composer;
 		this.#draftText ??= composer.text();
@@ -895,7 +910,8 @@ export class InputController {
 			["app.session.observe", () => this.ctx.showAgentHub()],
 		];
 		for (const [action, handler] of actions) if (km.matches(key, action)) return handler;
-		return key.kind === "release" ? undefined : this.#extensionShortcuts.get(key.id);
+		const shortcut = key.kind === "release" ? undefined : this.#extensionShortcuts.get(key.id);
+		return shortcut && (() => this.#runWhenReady(shortcut));
 	}
 
 	/** Vim keeps Esc while it means "leave Insert/Visual mode"; a quiet Normal mode gives it back. */
@@ -972,7 +988,7 @@ export class InputController {
 		}
 		if (km.matches(key, "app.editor.external")) {
 			if (this.#hookDialogFocused()) return false;
-			void this.openExternalEditor();
+			this.#runWhenReady(() => void this.openExternalEditor());
 			return true;
 		}
 		if (km.matches(key, "app.local.open")) {

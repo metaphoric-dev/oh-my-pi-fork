@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "bun:test";
 import * as path from "node:path";
+import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { importRoomKey } from "@oh-my-pi/pi-coding-agent/collab/crypto";
 import { COLLAB_PROTO, type CollabFrame, parseCollabLink } from "@oh-my-pi/pi-coding-agent/collab/protocol";
@@ -10,6 +11,8 @@ import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import * as pluginHelpers from "@oh-my-pi/pi-coding-agent/discovery/helpers";
 import { clearOmpExtensionCliRoots } from "@oh-my-pi/pi-coding-agent/discovery/omp-extension-roots";
+import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
+import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { runRootCommand } from "@oh-my-pi/pi-coding-agent/main";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
 import { beginStartupComposer } from "@oh-my-pi/pi-coding-agent/modes/startup-composer";
@@ -21,6 +24,8 @@ import {
 } from "@oh-my-pi/pi-coding-agent/modes/startup-frame";
 import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import * as externalEditor from "@oh-my-pi/pi-coding-agent/utils/external-editor";
 import { memoryTerminal } from "@oh-my-pi/pi-tui/testing/memory-terminal";
 import { getProjectDir, isInteractiveHost, setInteractiveHost, setProjectDir } from "@oh-my-pi/pi-utils";
 import type { StartupPreferences } from "../src/modes/interactive/startup-cache";
@@ -399,6 +404,72 @@ describe("startup prepaint frame", () => {
 		term.press("enter");
 		expect(await submitted).toEqual(expect.objectContaining({ text: "ready" }));
 		expect(mode.composer.text()).toBe("");
+	});
+
+	it("opens Ctrl+G with the restored draft and startup paste and keeps both on unchanged exit", async () => {
+		const lease = await prepaint();
+		term.paste("pasted");
+		term.press("ctrl+g");
+		await term.settle();
+		const { mode, sessionManager } = await adopt(lease, { inMemory: false });
+		sessionManager.appendMessage(userMsg("previous"));
+		await sessionManager.saveDraft("saved ");
+		vi.spyOn(externalEditor, "getEditorCommand").mockReturnValue("editor");
+		const opened = vi.spyOn(externalEditor, "openInEditor").mockImplementation(async (_, text) => text);
+		await mode.init({ suppressWelcomeIntro: true });
+		await term.waitFor(() => opened.mock.calls.length > 0);
+		await term.settle();
+		expect(opened.mock.calls.map(call => call[1])).toEqual(["saved pasted"]);
+		expect(mode.composer.expandedText()).toBe("saved pasted");
+	});
+
+	it("keeps hook input live and displays effort changes from startup and subsequent shortcuts", async () => {
+		const lease = await prepaint();
+		const { mode, session, sessionManager, tempDir } = await adopt(lease);
+		const runtime = new ExtensionRuntime();
+		const refresh = vi.spyOn(mode.statusLine, "refresh");
+		const border = vi.spyOn(mode, "updateEditorBorderColor");
+		let invocations = 0;
+		const extension = await loadExtensionFromFactory(
+			pi => {
+				pi.registerShortcut("ctrl+shift+k", {
+					handler: async () => {
+						refresh.mockClear();
+						border.mockClear();
+						session.setThinkingLevel(
+							session.thinkingLevel === ThinkingLevel.High ? ThinkingLevel.Low : ThinkingLevel.High,
+						);
+						invocations++;
+					},
+				});
+			},
+			tempDir,
+			new EventBus(),
+			runtime,
+			path.join(tempDir, "effort.ts"),
+		);
+		const runner = new ExtensionRunner([extension], runtime, tempDir, sessionManager, session.modelRegistry);
+		Object.defineProperty(session, "extensionRunner", { get: () => runner });
+		vi.spyOn(mode, "initHooksAndCustomTools").mockImplementation(async () => {
+			term.press("ctrl+shift+k");
+			await term.settle();
+			expect(invocations).toBe(0);
+			const answer = mode.showHookInput("Name");
+			await term.settle();
+			term.type("Ada");
+			term.press("enter");
+			expect(await answer).toBe("Ada");
+		});
+		await mode.init({ suppressWelcomeIntro: true });
+		await term.settle();
+		expect(invocations).toBe(1);
+		expect(refresh).toHaveBeenCalled();
+		expect(border).toHaveBeenCalled();
+		term.press("ctrl+shift+k");
+		await term.settle();
+		expect(invocations).toBe(2);
+		expect(refresh).toHaveBeenCalled();
+		expect(border).toHaveBeenCalled();
 	});
 
 	it("keeps submit gated during initialization, then dispatches with steer", async () => {
