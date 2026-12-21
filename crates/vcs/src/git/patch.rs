@@ -166,12 +166,15 @@ impl GitRepo {
 		hook_patch: &str,
 		parent_commit: Option<gix::hash::ObjectId>,
 	) -> Result<(gix::lock::File, Vec<String>)> {
-		let selection = parse_patch(selection).map_err(ApplyFailure::into_error)?;
-		let hook_patches = if hook_patch.is_empty() {
-			Vec::new()
-		} else {
-			parse_patch(hook_patch).map_err(ApplyFailure::into_error)?
+		let parse_delta = |patch: &str| {
+			if patch.is_empty() {
+				Ok(Vec::new())
+			} else {
+				parse_patch(patch).map_err(ApplyFailure::into_error)
+			}
 		};
+		let selection = parse_delta(selection)?;
+		let hook_patches = parse_delta(hook_patch)?;
 		let lock = lock_index(repo, None).map_err(|err| {
 			Error::backend("git commit: could not lock the shared index; commit not published", err)
 		})?;

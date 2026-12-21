@@ -1030,6 +1030,29 @@ describe("selective commit flow", () => {
 		await expect(repo.commit(await repo.draft(), "fix: a")).rejects.toThrow("Nothing selected; use take() first.");
 	});
 
+	it("directs an empty first commit to git commit --allow-empty", async () => {
+		const repo = await emptyRepo();
+		await expect(repo.commit(await repo.draft(), { subject: "chore: initial", allowEmpty: true })).rejects.toThrow(
+			/git commit --allow-empty/,
+		);
+	});
+
+	posixOnly("reports and reconciles hook-only edits while preserving unrelated staged work", async () => {
+		const repo = await emptyRepo();
+		await repo.seed({ "version.txt": "1\n", "other.txt": "original\n" });
+		await Bun.write(repo.at("other.txt"), "staged\n");
+		await repo.git("add", "other.txt");
+		await installHook(repo.root, "pre-commit", ["echo 2 > version.txt", "git add version.txt"]);
+
+		const outcome = await repo.commit(await repo.draft(), { subject: "chore: release", allowEmpty: true });
+		expect(await repo.git("show", "HEAD:version.txt")).toBe("2\n");
+		expect(await repo.git("show", "HEAD:other.txt")).toBe("original\n");
+		expect({ paths: outcome.paths, status: await repo.git("status", "--porcelain") }).toEqual({
+			paths: ["version.txt"],
+			status: "M  other.txt\n",
+		});
+	});
+
 	it("commits an empty selection only when allowEmpty is set, leaving other staged work staged", async () => {
 		const repo = await emptyRepo();
 		await repo.seed({ "a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n" });
@@ -1044,6 +1067,7 @@ describe("selective commit flow", () => {
 		expect(await repo.head()).toBe(parent);
 
 		const outcome = await repo.commit(await repo.draft(), { subject: "ci: rerun pipeline", allowEmpty: true });
+		expect(outcome.paths).toEqual([]);
 		expect(outcome.sha).not.toBe(parent);
 		expect((await repo.git("rev-parse", `${outcome.sha}^`)).trim()).toBe(parent);
 		expect((await repo.git("rev-parse", `${outcome.sha}^{tree}`)).trim()).toBe(

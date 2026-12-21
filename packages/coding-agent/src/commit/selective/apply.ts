@@ -35,7 +35,7 @@ export interface CommitRequest {
 	amend?: boolean;
 	/** Skip the `pre-commit` and `commit-msg` hooks, like `git commit --no-verify`. */
 	noVerify?: boolean;
-	/** Commit even when nothing is selected, like `git commit --allow-empty`: the new commit has HEAD's tree. */
+	/** Commit even when nothing is selected, like `git commit --allow-empty`. */
 	allowEmpty?: boolean;
 }
 
@@ -101,7 +101,7 @@ async function patchFor(repo: VcsGitRepo, change: SelectedChange, signal?: Abort
 }
 
 /**
- * Commit the draft's selection on top of the current HEAD; with `allowEmpty`, an empty selection commits HEAD's tree.
+ * Commit the draft's selection on top of the current HEAD; with `allowEmpty`, an empty selection starts hooks from HEAD's tree.
  * @throws when a merge, cherry-pick, revert, rebase, or git am is in progress, or the index has
  * unresolved conflicts; when nothing is selected and `allowEmpty` is not set;
  * on `amend` when the branch has no commit yet or HEAD moved since the draft; when HEAD moved onto
@@ -151,8 +151,6 @@ export async function commitSelection(
 		`omp-commit-${draft.id}-${Math.floor(Math.random() * 46656).toString(36)}.index`,
 	);
 	let committed: VcsReconciledCommit | undefined;
-	/** HEAD the commit was built on; on amend, the commit it replaced. */
-	let base = draft.head;
 	try {
 		for (let attempt = 1; committed === undefined; attempt++) {
 			context.signal?.throwIfAborted();
@@ -165,7 +163,7 @@ export async function commitSelection(
 			}
 			if (patches.length === 0 && head === null) {
 				throw new Error(
-					"allowEmpty needs an existing HEAD; make the branch's first commit with plain `git commit`.",
+					"allowEmpty needs an existing HEAD; use `git commit --allow-empty` for an empty first commit.",
 				);
 			}
 			// Hooks see this index; preserve HEAD's sparse exclusions from the shared index.
@@ -192,12 +190,7 @@ export async function commitSelection(
 					allowEmpty: request.allowEmpty ?? false,
 					hookSession: context.hookSession,
 				};
-				// An empty selection has no patch to reconcile; the private index already holds HEAD's tree.
-				committed =
-					patches.length > 0
-						? await repo.commitReconciled(message, commitOptions, joined, context.signal)
-						: { sha: await repo.commitCreate(message, commitOptions, context.signal), indexNotes: [] };
-				base = head;
+				committed = await repo.commitReconciled(message, commitOptions, joined, context.signal);
 			} catch (error) {
 				if (!(vcs.isVcsError(error) && error.code === "HeadMoved") || attempt >= HEAD_RACE_ATTEMPTS) throw error;
 			}
@@ -207,16 +200,15 @@ export async function commitSelection(
 	}
 	const { sha, indexNotes } = committed;
 
-	const selected = patches.map(entry => entry.path);
 	// The commit exists: the reads below describe it and are not cancelled.
 	const details = await repo.commitDetails(sha);
 	const subject = details.message.split("\n", 1)[0];
-	if (!request.amend) return { sha, subject, paths: selected, parent: base, indexNotes };
-	// An amended commit keeps the replaced commit's parents and carries its changes along with this selection.
+	// Hooks can change the private index even when the selection was empty.
 	const parent = details.parents[0] ?? null;
 	const paths =
 		parent === null
 			? (await repo.lsTree(sha, [])).map(entry => entry.path)
 			: await repo.changedFiles({ base: parent, head: sha });
-	return { sha, subject, paths, parent, amended: base ?? undefined, indexNotes };
+	const outcome = { sha, subject, paths, parent, indexNotes };
+	return request.amend ? { ...outcome, amended: draft.head ?? undefined } : outcome;
 }
