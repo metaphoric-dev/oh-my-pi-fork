@@ -18,7 +18,7 @@ import type { AsyncJobManagerApi, AsyncJobRun } from "../../async/job-manager";
 import type { IrcBusApi, IrcReceiver } from "../../irc/bus";
 import { OPERATOR_SENDER_ID } from "../../irc/irc-types";
 import type { AgentLifecycleApi } from "../../registry/agent-lifecycle";
-import type { AgentRegistryApi } from "../../registry/agent-registry";
+import { type AgentRegistryApi, kMemoryTranscript } from "../../registry/agent-registry";
 import { EXTENSION_AGENT_ENTRY } from "../../registry/persisted-agents";
 import { SessionManager } from "../../session/session-manager";
 import { customSessionStorage } from "../../session/session-storage";
@@ -576,6 +576,7 @@ async function tryStartExtensionAgent(
 		phase = "closed";
 		detachReceiver();
 		unsubscribe();
+		delete ref[kMemoryTranscript];
 		registry.unregister(id, ref);
 		await discardTranscript();
 	};
@@ -594,10 +595,21 @@ async function tryStartExtensionAgent(
 			await rollback();
 			return undefined;
 		}
+		if (!sessionFile) {
+			ref[kMemoryTranscript] = {
+				ownerSessionId: host.sessionManager.getSessionId(),
+				read: () => transcript.buildSessionContext({ transcript: true }).messages,
+			};
+		}
 		firstJobId = startTurn(run);
 	} catch (error) {
 		await rollback();
 		throw error;
+	}
+	if (!sessionFile) {
+		host.onTeardown(async () => {
+			delete ref[kMemoryTranscript];
+		});
 	}
 	// Agents between turns have no job a teardown would abort; close them with the session.
 	unregisterTeardown = host.onTeardown(async () => {

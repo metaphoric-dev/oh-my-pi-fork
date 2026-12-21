@@ -25,7 +25,13 @@ import { resolveAgentModelPatterns } from "../config/model-resolver";
 import { MAX_THINKING_SUFFIX_OPTIONS, splitThinkingSuffix } from "../config/model-selector";
 import { fuzzyFilter } from "../utils/fuzzy";
 import { formatDuration, isEnoent, prompt } from "@oh-my-pi/pi-utils";
-import { AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "../registry/agent-registry";
+import {
+	type AgentRef,
+	AgentRegistry,
+	type AgentRegistryApi,
+	kMemoryTranscript,
+	MAIN_AGENT_ID,
+} from "../registry/agent-registry";
 import { ensurePersistedRoster, sessionFileBelongsToRoot } from "../registry/persisted-agents";
 import { IrcBus } from "../irc/bus";
 import { executeSend, isSessionIrcEnabled, isSubagentToolSession } from "../irc/messaging";
@@ -146,8 +152,9 @@ function decodeSegment(segment: string): string {
 	}
 }
 
-/** What a progress view reads: a live session, else a transcript file. */
+/** What a progress view reads: a live session or a retained transcript. */
 interface ProgressSource {
+	[kMemoryTranscript]?: AgentRef[typeof kMemoryTranscript];
 	id: string;
 	status: string;
 	session: AgentSessionHandle | null;
@@ -173,6 +180,7 @@ interface OutputTarget {
 	segments: string[];
 	dirs: string[];
 	registry?: AgentRegistryApi;
+	sessionId?: string;
 	root?: string;
 	storage?: SessionStorage;
 	/** Last status published by the peer that owns this subagent. */
@@ -502,6 +510,7 @@ export class AgentProtocolHandler implements ProtocolHandler {
 			outputId: pid ? (pid.address.id ?? MAIN_AGENT_ID) : outputId,
 			segments: pid ? pid.segments : url.pathname.split("/").filter(Boolean).map(decodeSegment),
 			...(await this.#outputScope(context)),
+			sessionId: context?.sessionId,
 			registry,
 		});
 	}
@@ -591,7 +600,7 @@ export class AgentProtocolHandler implements ProtocolHandler {
 		const { root, storage } = target;
 		const candidate = registry?.get(outputId);
 		const ref =
-			candidate && candidate.kind !== "advisor" && isTranscriptRefInScope(candidate, root, storage)
+			candidate && candidate.kind !== "advisor" && isTranscriptRefInScope(candidate, root, storage, target.sessionId)
 				? candidate
 				: undefined;
 		const progressSource = async (): Promise<ProgressSource | undefined> => {
@@ -611,7 +620,10 @@ export class AgentProtocolHandler implements ProtocolHandler {
 			const registered =
 				registry
 					?.list()
-					.filter(candidate => candidate.kind !== "advisor" && isTranscriptRefInScope(candidate, root, storage))
+					.filter(
+						candidate =>
+							candidate.kind !== "advisor" && isTranscriptRefInScope(candidate, root, storage, target.sessionId),
+					)
 					.map(candidate => candidate.id) ?? [];
 			throw notFoundError(outputId, [...scan.availableIds, ...registered]);
 		}
@@ -704,7 +716,7 @@ export class AgentProtocolHandler implements ProtocolHandler {
 	 * Progress view of a registered agent that has not published `<id>.md`:
 	 * its status, every accepted `yield` (non-terminal sections included), and
 	 * its latest assistant text. Reads the live session's messages, else the
-	 * retained session file. JSON-path extraction needs the published output.
+	 * retained transcript. JSON-path extraction needs the published output.
 	 */
 	async #resolveProgress(
 		url: InternalUrl,
@@ -724,6 +736,9 @@ export class AgentProtocolHandler implements ProtocolHandler {
 		if (ref.session) {
 			messages = ref.session.messages;
 			source = "live session";
+		} else if (ref[kMemoryTranscript]) {
+			messages = ref[kMemoryTranscript].read();
+			source = "in-memory transcript";
 		} else if (ref.sessionFile) {
 			messages = await loadSessionMessagesReadOnly(ref.sessionFile, options.storage);
 			source = "session file (read-only)";

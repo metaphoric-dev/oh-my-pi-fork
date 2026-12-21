@@ -137,7 +137,11 @@ describe("ExtensionContext.startAgent", () => {
 		fs.rmSync(tempDir, { recursive: true, force: true });
 	});
 
-	async function start(settings = Settings.isolated(), storage?: SessionStorage): Promise<void> {
+	async function start(
+		settings = Settings.isolated(),
+		storage?: SessionStorage,
+		manager?: SessionManager,
+	): Promise<void> {
 		const authStorage = createInMemoryAuthStorage();
 		authStorages.push(authStorage);
 		let seen: ExtensionContext | undefined;
@@ -147,7 +151,7 @@ describe("ExtensionContext.startAgent", () => {
 			authStorage,
 			modelRegistry: new ModelRegistry(authStorage, path.join(tempDir, "models.yml")),
 			settings,
-			sessionManager: SessionManager.create(tempDir, path.join(tempDir, "sessions"), storage),
+			sessionManager: manager ?? SessionManager.create(tempDir, path.join(tempDir, "sessions"), storage),
 			eventBus,
 			disableExtensionDiscovery: true,
 			extensions: [
@@ -236,6 +240,32 @@ describe("ExtensionContext.startAgent", () => {
 		expect(session!.asyncJobManager!.getJob(jobId)).toMatchObject({ type: "task", agentId: id, ownerId: "Main" });
 		expect(lifecycleStatuses(id)).toEqual(["started"]);
 		agent.open("done");
+	});
+
+	it("serves fileless progress and history until the owner is disposed, including after parking", async () => {
+		await start(Settings.isolated(), undefined, SessionManager.inMemory(tempDir));
+		const gate = gated();
+		const { id } = await ctx.startAgent!({ name: "Fileless" }, run => {
+			run.append(assistant("Found an unguarded write."));
+			return gate.run(run);
+		});
+		const router = InternalUrlRouter.instance();
+		const owner = { sessionId: session!.sessionManager.getSessionId() };
+		const read = async () => {
+			for (const url of [`history://${id}`, `agent://${id}`]) {
+				expect((await router.resolve(url, owner)).content).toContain("Found an unguarded write.");
+				await expect(router.resolve(url, { sessionId: "another-owner" })).rejects.toThrow();
+			}
+		};
+		await read();
+		gate.open("done");
+		await untilStatus(id, "parked");
+		await read();
+		expect(AgentRegistry.global().get(id)?.sessionFile).toBeNull();
+		expect(await Array.fromAsync(new Bun.Glob("**/*.jsonl").scan(tempDir))).toEqual([]);
+		await session!.dispose();
+		session = undefined;
+		await expect(router.resolve(`history://${id}`)).rejects.toThrow();
 	});
 
 	it("keeps the transcript in the owner's custom storage, where the owner's history reads it", async () => {

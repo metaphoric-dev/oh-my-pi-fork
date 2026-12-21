@@ -7,7 +7,7 @@ import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEnoent } from "@oh-my-pi/pi-utils";
-import { type AgentRef, AgentRegistry, agentTranscriptStorage } from "../registry/agent-registry";
+import { type AgentRef, AgentRegistry, agentTranscriptStorage, kMemoryTranscript } from "../registry/agent-registry";
 import { ensurePersistedRoster, isSessionTreeRef } from "../registry/persisted-agents";
 import { CHANGE_JOURNAL_FILE } from "../session/artifacts-dir-entries";
 import { customSessionStorage, type SessionStorage } from "../session/session-storage";
@@ -185,7 +185,10 @@ export function isTranscriptRefInScope(
 	ref: AgentRef,
 	root: string | undefined,
 	storage: SessionStorage | undefined,
+	sessionId?: string,
 ): boolean {
+	const memory = ref[kMemoryTranscript];
+	if (memory) return !root && !storage && (sessionId === undefined || memory.ownerSessionId === sessionId);
 	return agentTranscriptStorage(ref) === storage && (!storage || (root !== undefined && isSessionTreeRef(ref, root)));
 }
 
@@ -208,7 +211,7 @@ async function readDirEntries(dir: string): Promise<Dirent[] | null> {
  */
 export async function hasResolvableTranscript(
 	agentId: string,
-	context?: Pick<ResolveContext, "sessionFile" | "sessionStorage" | "agentRegistry">,
+	context?: Pick<ResolveContext, "sessionId" | "sessionFile" | "sessionStorage" | "agentRegistry">,
 ): Promise<boolean> {
 	try {
 		const storage = callerTranscriptStorage(context);
@@ -218,11 +221,12 @@ export async function hasResolvableTranscript(
 				? await ensurePersistedRoster(registry, context.sessionFile, storage)
 				: undefined;
 		const lower = agentId.toLowerCase();
-		const visible = (ref: AgentRef) => ref.kind !== "advisor" && isTranscriptRefInScope(ref, root, storage);
+		const visible = (ref: AgentRef) =>
+			ref.kind !== "advisor" && isTranscriptRefInScope(ref, root, storage, context?.sessionId);
 		let ref = registry.get(agentId);
 		if (ref && !visible(ref)) ref = undefined;
 		ref ??= registry.list().find(candidate => visible(candidate) && candidate.id.toLowerCase() === lower);
-		if (ref?.session) return true;
+		if (ref?.session || ref?.[kMemoryTranscript]) return true;
 		// A running worker resolves to a "no transcript yet" note, not an error.
 		if (ref?.status === "running") return true;
 		if (ref?.sessionFile && (await (storage?.exists(ref.sessionFile) ?? isReadableFile(ref.sessionFile))))

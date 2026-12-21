@@ -9,6 +9,7 @@
  * revival) and are only removed on explicit release/teardown.
  */
 
+import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { logger } from "@oh-my-pi/pi-utils";
 import type { MCPToolGrant } from "../mcp/manager";
 import { type AgentSessionHandle, isLocalAgentSession } from "../session/agent-session-handle";
@@ -82,6 +83,9 @@ const NO_MCP_TOOL_GRANTS: readonly MCPToolGrant[] = Object.freeze([]);
 // Keep backend instances off the wire: thread bridges serialize refs.
 const kTranscriptStorage = Symbol("agent-registry.transcript-storage");
 
+/** Thread-local reader for a fileless extension transcript, retained until its owner shuts down. */
+export const kMemoryTranscript = Symbol("agent-registry.memory-transcript");
+
 export interface AgentRef {
 	id: string;
 	/** Unique per ref object, minted by the owning registry; `register`/`reopen` mint a new one. */
@@ -105,10 +109,14 @@ export interface AgentRef {
 	lifecycle?: AgentRunLifecycle;
 	/**
 	 * Driven by an extension that runs it elsewhere (`ctx.startAgent`): it never has a local session, its `status` is
-	 * the truth about whether it runs, its transcript is `sessionFile`, and messages reach it through its bus receiver.
+	 * the truth about whether it runs, its transcript is `sessionFile` or `kMemoryTranscript`, and messages reach it through its bus receiver.
 	 */
 	runsElsewhere?: true;
 	[kTranscriptStorage]?: SessionStorage;
+	[kMemoryTranscript]?: {
+		ownerSessionId: string;
+		read(): readonly AgentMessage[];
+	};
 }
 
 /**

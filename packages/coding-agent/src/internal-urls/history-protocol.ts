@@ -29,7 +29,7 @@ import { PROVIDER_REFUSAL_CUSTOM_TYPE } from "../session/provider-refusal";
 import { readerIncludesThinking, textWithoutThinking } from "@oh-my-pi/snapcompact";
 import type { AgentRef } from "../registry/agent-registry";
 import { type AgentSessionHandle, isAgentViewSession } from "../session/agent-session-handle";
-import { AgentRegistry } from "../registry/agent-registry";
+import { AgentRegistry, kMemoryTranscript } from "../registry/agent-registry";
 import { ensurePersistedRoster } from "../registry/persisted-agents";
 import {
 	renderTranscriptMessages,
@@ -567,7 +567,7 @@ export class HistoryProtocolHandler implements ProtocolHandler {
 		// Advisor transcripts are observability-only and never show up in agent-facing history.
 		const visible = registry
 			.list()
-			.filter(ref => ref.kind !== "advisor" && isTranscriptRefInScope(ref, root, storage));
+			.filter(ref => ref.kind !== "advisor" && isTranscriptRefInScope(ref, root, storage, context?.sessionId));
 		return { visible, root, storage };
 	}
 
@@ -660,6 +660,9 @@ export class HistoryProtocolHandler implements ProtocolHandler {
 		if (ref.session) {
 			messages = liveTranscriptMessages(ref.session);
 			notes.push("Source: live session");
+		} else if (ref[kMemoryTranscript]) {
+			messages = ref[kMemoryTranscript].read();
+			notes.push("Source: in-memory transcript");
 		} else if (ref.sessionFile) {
 			messages = await loadSessionTranscriptReadOnly(ref.sessionFile, storage);
 			notes.push(`Source: session file (read-only, ${ref.status})`);
