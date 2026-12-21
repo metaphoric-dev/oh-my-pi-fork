@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
+import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import {
@@ -137,5 +138,65 @@ describe("startup-deferred extensions", () => {
 		expect(loaded.errors).toEqual([]);
 		await recordStartupVerdicts(storage, loaded.extensions);
 		expect((await partitionStartupExtensions(storage, [entry], kit.dir.path(), "native")).eager).toEqual([entry]);
+	});
+
+	it("acknowledges a startup prompt and sends it after later handlers register tools", async () => {
+		kit.authStorage.keys.setRuntime("mock", "test-key");
+		const sent = Promise.withResolvers<string[]>();
+		const model = createMockModel({
+			handler: context => {
+				sent.resolve(context.tools?.map(tool => tool.name) ?? []);
+				return { content: ["done"] };
+			},
+		});
+		const session = await kit.start({
+			model,
+			toolNames: ["read"],
+			extensions: [
+				pi =>
+					void pi.on("session_start", async () => {
+						await session.prompt("hello");
+					}),
+				pi =>
+					void pi.on("session_start", () => {
+						pi.registerTool({
+							name: "late_probe",
+							label: "Late probe",
+							description: "Tool from a later handler",
+							parameters: pi.typebox.Type.Object({}),
+							execute: async () => ({ content: [], details: {} }),
+						});
+					}),
+			],
+		});
+		session.agent.streamFn = model.stream;
+		session.setDeferredExtensionLoader(async () => {
+			await session.extensionRunner!.emit({ type: "session_start" });
+		});
+		await session.loadDeferredExtensions();
+		expect(await sent.promise).toContain("late_probe");
+		await session.waitForIdle();
+	});
+
+	it("waits for another session's loader inside a deferred load", async () => {
+		const owner = await kit.start();
+		kit.authStorage.keys.setRuntime("mock", "test-key");
+		const order: string[] = [];
+		const model = createMockModel({
+			handler: () => {
+				order.push("request");
+				return { content: ["done"] };
+			},
+		});
+		const other = await kit.start({ model });
+		other.agent.streamFn = model.stream;
+		other.setDeferredExtensionLoader(async () => {
+			order.push("other");
+		});
+		owner.setDeferredExtensionLoader(async () => {
+			await other.prompt("another session");
+		});
+		await owner.loadDeferredExtensions();
+		expect(order).toEqual(["other", "request"]);
 	});
 });

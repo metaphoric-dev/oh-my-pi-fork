@@ -844,7 +844,7 @@ const AGENT_START_POLICY_MAX_ATTEMPTS = 3;
  */
 export const MCP_DISCOVERY_TURN_WAIT_MS = 1500;
 /** Marks work running inside the deferred extension load so it never waits on itself. */
-const deferredExtensionLoadScope = new AsyncLocalStorage<true>();
+const deferredExtensionLoadScope = new AsyncLocalStorage<symbol>();
 /**
  * One session transition in its session's tree of transitions. Transitions it starts itself queue
  * on its `childTail`; it hands its parent's queue on once it and every one in `nested` settled.
@@ -1810,6 +1810,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	#deferredExtensionLoader: (() => Promise<void>) | undefined;
 	#deferredExtensionLoad: Promise<void> | undefined;
+	#deferredLoadToken: symbol | undefined;
+	#startupSubmissions: Array<() => Promise<boolean>> = [];
 	#activeAgentContinue: ActiveAgentContinue | undefined;
 	#agentContinueSchedulerToken = 0;
 	#pendingAgentContinueCount = 0;
@@ -4902,7 +4904,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.agent.logContext ? logger.withContext(this.agent.logContext, work) : work();
 	}
 
-	async #admitSubmission<T>(work: () => Promise<T>): Promise<T> {
+	async #admitSubmission(work: () => Promise<boolean>, startsTurn = true): Promise<boolean> {
+		// A replay handler can await enqueue, but cannot await a turn gated on its own return.
+		if (startsTurn && this.#insideDeferredLoad()) {
+			this.#startupSubmissions.push(work);
+			return true;
+		}
 		while (this.#projectMoveInput) await this.#projectMoveInput.promise;
 		this.#admittedSubmissionCount++;
 		try {
@@ -9990,6 +9997,21 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#reloadOwnedMcpServers?.() ?? Promise.resolve(undefined);
 	}
 
+	#insideDeferredLoad(): boolean {
+		return this.#deferredLoadToken !== undefined && deferredExtensionLoadScope.getStore() === this.#deferredLoadToken;
+	}
+
+	async #drainStartupSubmissions(): Promise<void> {
+		for (const submit of this.#startupSubmissions.splice(0)) {
+			if (this.#isDisposed) return;
+			try {
+				await this.#admitSubmission(submit);
+			} catch (error) {
+				logger.error("Deferred startup submission failed", { error: String(error) });
+			}
+		}
+	}
+
 	/** Whether startup-deferred extensions are still unbound (loading or not yet started). */
 	get hasPendingDeferredExtensions(): boolean {
 		return this.#deferredExtensionLoader !== undefined || this.#deferredExtensionLoad !== undefined;
@@ -10002,12 +10024,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * a message cannot wait on its own load.
 	 */
 	loadDeferredExtensions(): Promise<void> {
-		if (deferredExtensionLoadScope.getStore()) return Promise.resolve();
+		if (this.#insideDeferredLoad()) return Promise.resolve();
 		const load = this.#deferredExtensionLoader;
 		if (load) {
 			this.#deferredExtensionLoader = undefined;
-			const pending = deferredExtensionLoadScope
-				.run(true, load)
+			const token = Symbol();
+			this.#deferredLoadToken = token;
+			const pending = Promise.resolve()
+				.then(() => deferredExtensionLoadScope.run(token, load))
 				.then(
 					() => this.#notifyCommandMetadataChanged(),
 					(error: unknown) => {
@@ -10017,7 +10041,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					},
 				)
 				.finally(() => {
-					if (this.#deferredExtensionLoad === pending) this.#deferredExtensionLoad = undefined;
+					if (this.#deferredExtensionLoad !== pending) return;
+					this.#deferredExtensionLoad = undefined;
+					this.#deferredLoadToken = undefined;
+					void this.#drainStartupSubmissions();
 				});
 			this.#deferredExtensionLoad = pending;
 		}
@@ -13779,7 +13806,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			acceptTerminalEmptyStop?: boolean;
 		},
 	): Promise<boolean> {
-		return this.#admitSubmission(() => this.#sendCustomMessage(message, options));
+		return this.#admitSubmission(
+			() => this.#sendCustomMessage(message, options),
+			!!options?.triggerTurn || options?.deliverAs === "aside",
+		);
 	}
 
 	/** Append a custom message to the agent context and persist it as a session entry. */
