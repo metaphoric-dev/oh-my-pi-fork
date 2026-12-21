@@ -2900,6 +2900,8 @@ export interface ExtensionRuntime extends ExtensionRuntimeState, ExtensionAction
 
 /** Loaded extension with all registered items. */
 export interface Extension {
+	/** Complete source graph fingerprint at import time, when available. */
+	startupFingerprint?: string;
 	path: string;
 	resolvedPath: string;
 	label?: string;
@@ -2931,6 +2933,8 @@ export interface Extension {
  * instances without evaluating its module graph again.
  */
 export interface PreparedExtension {
+	/** Complete source graph fingerprint at import time, when available. */
+	startupFingerprint?: string;
 	path: string;
 	resolvedPath: string;
 	factory: ExtensionFactory | null;

@@ -111,4 +111,31 @@ describe("startup-deferred extensions", () => {
 		// Subagents and forks inherit the deferred source like an eager one.
 		expect(session.extensionPaths).toContain(deferredPath);
 	});
+
+	it("binds a shortcut before editor setup after only a transitive helper changes", async () => {
+		const storage = await AgentStorage.open(kit.dir.join("agent.db"));
+		extension("helper.ts", DEFERRED_TOOL_EXTENSION(kit.dir.join("unused.log")));
+		const entry = kit.dir.join("entry.ts");
+		await Bun.write(kit.dir.join("bridge.ts"), 'export {default} from "./helper.ts";');
+		await Bun.write(entry, 'export {default} from "./bridge.ts";');
+		const loaded = await loadExtensions([entry], kit.dir.path());
+		expect(loaded.errors).toEqual([]);
+		await recordStartupVerdicts(storage, loaded.extensions);
+		const partition = () => partitionStartupExtensions(storage, [entry], kit.dir.path(), "native");
+		expect((await partition()).deferred).toEqual([entry]);
+		extension("helper.ts", 'pi.registerShortcut("ctrl+shift+y",{handler(){}});');
+		const { eager } = await partition();
+		expect(eager).toEqual([entry]);
+		const session = await kit.start({ preloadedExtensions: await loadExtensions(eager, kit.dir.path()) });
+		expect(session.extensionRunner!.getShortcuts().has("ctrl+shift+y")).toBe(true);
+	});
+
+	it("keeps computed dependencies eager after a successful load", async () => {
+		const storage = await AgentStorage.open(kit.dir.join("agent.db"));
+		const entry = extension("computed.ts", 'const name="node:fs"; require(name);');
+		const loaded = await loadExtensions([entry], kit.dir.path());
+		expect(loaded.errors).toEqual([]);
+		await recordStartupVerdicts(storage, loaded.extensions);
+		expect((await partitionStartupExtensions(storage, [entry], kit.dir.path(), "native")).eager).toEqual([entry]);
+	});
 });

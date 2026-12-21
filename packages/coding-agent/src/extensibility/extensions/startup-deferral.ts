@@ -11,19 +11,19 @@
  * markdown renderer at UI init), or the todo backend `todo.backend` selects
  * (a resumed session's list goes to it at `session_start`; an extension whose
  * backends are all unselected may defer). Each load records that verdict in agent.db,
- * keyed by the module's resolved path and fingerprinted by its size and mtime.
+ * keyed by the module's resolved path and fingerprinted by its source graph.
  * A source with no verdict for its current fingerprint loads eagerly and
  * records one, so a changed module is never deferred on stale knowledge.
  */
-import * as fs from "node:fs/promises";
 import { isRecord, logger } from "@oh-my-pi/pi-utils";
 import type { AgentStorageApi } from "../../session/agent-storage";
+import { fingerprintExtensionGraph } from "../plugins/legacy-pi-compat";
 import { resolvePath } from "../utils";
 import type { Extension } from "./types";
 
 // Bumped whenever canBindAfterStartup counts a new registration, so verdicts recorded without it
 // are not trusted.
-const CACHE_PREFIX = "extension_startup:v3:";
+const CACHE_PREFIX = "extension_startup:v4:";
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface StartupVerdict {
@@ -37,15 +37,6 @@ interface StartupVerdict {
 export interface StartupExtensionPartition {
 	eager: string[];
 	deferred: string[];
-}
-
-async function fingerprintSource(resolvedPath: string): Promise<string | undefined> {
-	try {
-		const stat = await fs.stat(resolvedPath);
-		return `${stat.size}:${stat.mtimeMs}`;
-	} catch {
-		return undefined;
-	}
 }
 
 function readVerdict(storage: AgentStorageApi, resolvedPath: string): StartupVerdict | undefined {
@@ -104,7 +95,7 @@ export async function partitionStartupExtensions(
 			const resolvedPath = resolvePath(extensionPath, cwd);
 			const verdict = readVerdict(storage, resolvedPath);
 			if (!verdict?.deferrable || verdict.todoBackends.includes(todoBackend)) return false;
-			return verdict.fingerprint === (await fingerprintSource(resolvedPath));
+			return verdict.fingerprint === (await fingerprintExtensionGraph(resolvedPath));
 		}),
 	);
 	const partition: StartupExtensionPartition = { eager: [], deferred: [] };
@@ -120,24 +111,22 @@ export async function partitionStartupExtensions(
  */
 export async function recordStartupVerdicts(storage: AgentStorageApi, extensions: readonly Extension[]): Promise<void> {
 	const expiresAtSec = Math.floor((Date.now() + CACHE_TTL_MS) / 1000);
-	await Promise.all(
-		extensions.map(async extension => {
-			if (extension.resolvedPath.startsWith("<inline")) return;
-			const fingerprint = await fingerprintSource(extension.resolvedPath);
-			if (fingerprint === undefined) return;
-			const verdict: StartupVerdict = {
-				fingerprint,
-				deferrable: canBindAfterStartup(extension),
-				todoBackends: [...(extension.todoBackends?.keys() ?? [])],
-			};
-			try {
-				storage.setCache(`${CACHE_PREFIX}${extension.resolvedPath}`, JSON.stringify(verdict), expiresAtSec);
-			} catch (error) {
-				logger.warn("Failed to record extension startup verdict", {
-					path: extension.resolvedPath,
-					error: String(error),
-				});
-			}
-		}),
-	);
+	for (const extension of extensions) {
+		if (extension.resolvedPath.startsWith("<inline")) continue;
+		const fingerprint = extension.startupFingerprint;
+		if (fingerprint === undefined) continue;
+		const verdict: StartupVerdict = {
+			fingerprint,
+			deferrable: canBindAfterStartup(extension),
+			todoBackends: [...(extension.todoBackends?.keys() ?? [])],
+		};
+		try {
+			storage.setCache(`${CACHE_PREFIX}${extension.resolvedPath}`, JSON.stringify(verdict), expiresAtSec);
+		} catch (error) {
+			logger.warn("Failed to record extension startup verdict", {
+				path: extension.resolvedPath,
+				error: String(error),
+			});
+		}
+	}
 }

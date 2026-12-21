@@ -1812,6 +1812,49 @@ class ExtensionGraphSources {
 	}
 }
 
+/**
+ * Only local static source graphs and runtime builtins have a startup fingerprint.
+ * Reuse the loader's source snapshot at import time so a concurrent edit cannot
+ * stamp the old factory's verdict with new bytes.
+ */
+export async function fingerprintExtensionGraph(
+	entry: string,
+	sources = new ExtensionGraphSources(),
+): Promise<string | undefined> {
+	try {
+		const pending = new Set([await fs.promises.realpath(entry)]);
+		const hashes: [string, string][] = [];
+		for (const file of pending) {
+			if (!hasSourceModuleExtension(file)) return undefined;
+			const source = await sources.read(file);
+			hashes.push([file, Bun.hash(source).toString(16)]);
+			if (!POSSIBLE_EXTENSION_REFERENCE.test(source)) continue;
+			const { references, jsxImportSources } = await sources.analyze(file);
+			// The rewrite walker intentionally skips computed specifiers. Bail out on
+			// dynamic imports and require identifiers without a literal reference.
+			if (
+				jsxImportSources.length ||
+				/\bimport\s*[(./]|\bcreateRequire\b|\\u/.test(source) ||
+				(source.match(/\brequire\b/g)?.length ?? 0) !== references.filter(ref => ref.kind === "require").length
+			)
+				return undefined;
+			for (const { kind, specifier } of references) {
+				if (isBuiltin(specifier)) continue;
+				if (!specifier.startsWith(".")) return undefined;
+				const target =
+					kind === "require"
+						? await sources.resolveRelativeRequire(specifier, file)
+						: sources.resolveRelativeImport(specifier, path.dirname(file));
+				if (!target) return undefined;
+				pending.add(await fs.promises.realpath(target));
+			}
+		}
+		return Bun.hash(JSON.stringify(hashes)).toString(16);
+	} catch {
+		return undefined;
+	}
+}
+
 async function isCommonJsModulePath(
 	sources: ExtensionGraphSources,
 	modulePath: string,
@@ -2828,6 +2871,7 @@ function installExtensionGraphHook(
 async function ensureExtensionGraphHook(
 	entryRealPath: string,
 	reload: boolean,
+	onFingerprint?: (value: string | undefined) => void,
 ): Promise<{ clear(): void } | undefined> {
 	// The CommonJS bridge still needs its definitions even when there are no edges.
 	const plainEntry = reload || /\.(?:cjs|cts)$/i.test(entryRealPath) ? undefined : entryRealPath;
@@ -2838,6 +2882,7 @@ async function ensureExtensionGraphHook(
 		cacheBustResolvedImportModules: discoveredCacheBustModules,
 		synchronousSourcePaths,
 	} = await collectExtensionModules(entryRealPath, sources);
+	onFingerprint?.(await fingerprintExtensionGraph(entryRealPath, sources));
 	let cacheBustResolvedImportModules = extensionGraphCacheBustResolvedImportModules.get(entryRealPath);
 	if (!cacheBustResolvedImportModules) {
 		cacheBustResolvedImportModules = new Set<string>();
@@ -2927,13 +2972,16 @@ const plainModuleLoads = new Map<string, Promise<unknown>>();
  * imports keep their plain paths, so Bun evaluates them once per process and
  * every importer shares them, as a native `import()` would.
  */
-export async function loadLegacyPiModule(resolvedPath: string, options: { reload?: boolean } = {}): Promise<unknown> {
+export async function loadLegacyPiModule(
+	resolvedPath: string,
+	options: { reload?: boolean; onFingerprint?: (value: string | undefined) => void } = {},
+): Promise<unknown> {
 	// Bun reports the realpath of a loaded module to `onLoad` and exposes it as
 	// `import.meta.url`. Resolve symlinks here too (macOS `/var`→`/private/var`,
 	// `bun link`/pnpm installs) so the rewrite filter matches the path Bun
 	// actually hands the hook.
 	const entryRealPath = await realpathOrSelf(path.resolve(resolvedPath));
-	if (options.reload !== false) return importLegacyPiModule(entryRealPath, true);
+	if (options.reload !== false) return importLegacyPiModule(entryRealPath, true, options.onFingerprint);
 	let load = plainModuleLoads.get(entryRealPath);
 	if (!load) {
 		load = importLegacyPiModule(entryRealPath, false).catch(error => {
@@ -2945,12 +2993,16 @@ export async function loadLegacyPiModule(resolvedPath: string, options: { reload
 	return load;
 }
 
-async function importLegacyPiModule(entryRealPath: string, reload: boolean): Promise<unknown> {
+async function importLegacyPiModule(
+	entryRealPath: string,
+	reload: boolean,
+	onFingerprint?: (value: string | undefined) => void,
+): Promise<unknown> {
 	const pendingSources = await logger.time("prepareModule", async () => {
 		// The entry is imported by its real path, so that is the one Bun must read.
 		if (!isBundledVirtualSpecifier(entryRealPath)) await assertBunCanImport(entryRealPath);
 		await ensureLegacyPiOverridesReady();
-		return ensureExtensionGraphHook(entryRealPath, reload);
+		return ensureExtensionGraphHook(entryRealPath, reload, onFingerprint);
 	});
 	try {
 		// Dynamic import is required: legacy extension entry paths are user/plugin supplied at runtime.
