@@ -4861,7 +4861,9 @@ function encodeAnthropicMessages(
 
 			const turnScoped = developer.payload?.clearAt === "next_user_message" && model.compat.supportsTurnScopedSystem;
 			const hasEffort = developer.payload?.effort !== undefined && model.compat.supportsPerMessageEffort;
-			const hasToolChanges = (developer.payload?.toolChanges?.length ?? 0) > 0;
+			const hasToolChanges =
+				Array.isArray(content) &&
+				content.some(block => block.type === "tool_addition" || block.type === "tool_removal");
 			const effortConfig = hasEffort ? { output_config: { effort: developer.payload?.effort } } : {};
 			if (turnScoped && (hasEffort || hasToolChanges)) {
 				const blocks =

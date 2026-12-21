@@ -89,6 +89,31 @@ it("upgrades a developer message following tool results (a user-role message)", 
 	expect(params.map(p => p.role)).toEqual(["user", "assistant", "user", "system"]);
 });
 
+it("splits scoped guidance only when the host emits a tool removal", () => {
+	const id = "claude-fable-5-1";
+	const guidance = {
+		role: "developer",
+		content: "Read only this turn.",
+		timestamp: 1,
+		providerPayload: {
+			type: "anthropicMessage",
+			clearAt: "next_user_message",
+			toolChanges: [{ type: "tool_removal", name: "write" }],
+		},
+	} satisfies DeveloperMessage;
+	const vertex = convert([user, guidance], {
+		id,
+		provider: "google-vertex",
+		baseUrl:
+			"https://us-east5-aiplatform.googleapis.com/v1/projects/test/locations/us-east5/publishers/anthropic/models/claude-fable-5-1:streamRawPredict",
+	});
+	expect(vertex.slice(1)).toEqual([{ role: "system", clear_at: "next_user_message", content: guidance.content }]);
+	expect(convert([user, guidance], { id }).slice(1)).toEqual([
+		{ role: "system", clear_at: "next_user_message", content: [{ type: "text", text: guidance.content }] },
+		{ role: "system", content: [{ type: "tool_removal", tool: { type: "tool_reference", name: "write" } }] },
+	]);
+});
+
 it("serializes turn scope separately from output effort and tool removals on Fable 5.1", () => {
 	const controlled = developer("Use fewer tokens this turn.", {
 		providerPayload: {
