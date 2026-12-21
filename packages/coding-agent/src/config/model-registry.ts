@@ -2607,13 +2607,11 @@ export class ModelRegistry {
 			if (override?.transport) {
 				this.#setProviderTransportOverride(model, { baseUrl: override.baseUrl, transport: override.transport });
 			}
-			// An overlay that authors no window keeps the bundled row's window, so it
-			// keeps that row's policy tiers too; one that authors a window owns its own.
-			const inheritedTiers =
-				existingModel && customModel.contextWindow === undefined && customModel.maxContextWindow === undefined
-					? this.#policyWindowTiers.get(existingModel)
-					: undefined;
-			if (inheritedTiers) this.#policyWindowTiers.set(model, inheritedTiers);
+			// A maximum alone still extends from the bundled standard, even after opt-in.
+			if (existingModel && customModel.contextWindow === undefined) {
+				const inheritedTiers = this.#policyWindowTiers.get(existingModel);
+				if (inheritedTiers) this.#policyWindowTiers.set(model, inheritedTiers);
+			}
 			return model;
 		});
 	}
@@ -4715,9 +4713,8 @@ export class ModelRegistry {
 	 * Finalizes the window of a row carrying an explicit `contextWindow` override
 	 * (`pinned`: the policy tiers no longer apply) and/or a configured maximum,
 	 * which extends from the policy's standard window when extended context is
-	 * on or the model's compaction point reaches past that window. Policy tiers
-	 * apply only to the row the hardcoded policies produced (`baseline`); a
-	 * custom overlay replacing it never went through them.
+	 * on or the model's compaction point reaches past that window. Overlays
+	 * inherit policy tiers unless they specify their own standard window.
 	 */
 	#applyConfiguredExtendedWindow(
 		model: Model<Api>,

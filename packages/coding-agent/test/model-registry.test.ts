@@ -1810,6 +1810,21 @@ describe("ModelRegistry", () => {
 			expect(registry.fitContextWindow(row, subagentScope).contextWindow).toBe(128_000);
 		});
 
+		test("a maximum-only overlay extends from the bundled standard when a compaction point opts in", async () => {
+			const testSettings = extendedSettings(false);
+			const terra = { id: "gpt-5.6-terra", maxContextWindow: 2_000_000 };
+			const openai = { ...customProvider("openai-responses", "https://example.com/v1", terra), auth: "none" };
+			const registry = create({ openai }, { settings: testSettings });
+			expect(registry.find("openai", terra.id)?.contextWindow).toBe(272_000);
+			cfgCompactionModelThresholds.set(testSettings, { "openai/gpt-5.6-terra": 400_000 });
+			await registry.reapplyModelPolicies();
+			const row = registry.find("openai", terra.id);
+			if (!row) throw new Error("Expected the overlaid gpt-5.6-terra row");
+			expect(row.contextWindow).toBe(2_000_000);
+			const child = Settings.isolated({ "compaction.modelThresholdsEnabled": false });
+			expect(registry.fitContextWindow(row, child).contextWindow).toBe(272_000);
+		});
+
 		test("an overlay that authors no window keeps the bundled row's tiers", () => {
 			const testSettings = Settings.isolated();
 			cfgCompactionModelThresholds.set(testSettings, { "openai/gpt-5.6-terra": 400_000 });
