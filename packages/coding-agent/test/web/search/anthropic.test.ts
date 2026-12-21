@@ -119,7 +119,8 @@ describe("Anthropic search session headers", () => {
 	// Copilot's `/v1/messages` proxy answers with a `msg_blocked` placeholder
 	// unless the Copilot CLI's session header is present (#20678).
 	it("reaches GitHub Copilot-hosted Claude like streaming Messages does", async () => {
-		const { url, headers } = await request(copilot(), { sessionId: "session-20678" });
+		const { url, headers, body } = await request(copilot(), { sessionId: "session-20678" });
+		expect(body?.model).toBe("claude-sonnet-4.5");
 		expect(url).toBe("https://copilot-api.ghe.example.test/v1/messages");
 		expect(headers?.get("authorization")).toBe(`Bearer ${COPILOT_OAUTH_TOKEN}`);
 		expect(headers?.get("x-client-session-id")).toBe("session-20678");
@@ -161,6 +162,14 @@ describe("Anthropic search session headers", () => {
 });
 
 describe("Anthropic search request body", () => {
+	it("sends the upstream model ID for a Copilot long-context alias", async () => {
+		const fx = copilot();
+		const { body } = await request(fx, {
+			model: { ...fx.model, id: "claude-opus-4.7-1m", requestModelId: "claude-opus-4.7" },
+		});
+		expect(body?.model).toBe("claude-opus-4.7");
+	});
+
 	it("uses the selected model transport, custom-endpoint bearer credentials, and attribution", async () => {
 		const { url, headers, body } = await request(fixture({ id: "claude-selected-grounding" }), {
 			sessionId: "session-2295",

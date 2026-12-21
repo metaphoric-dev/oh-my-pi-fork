@@ -246,7 +246,7 @@ async function callSearch(
 	const systemBlocks = buildSystemBlocks(endpoint.isOAuth, injectClaudeCodeInstruction, systemPrompt);
 
 	const body: Record<string, unknown> = {
-		model: model.id,
+		model: model.requestModelId ?? model.id,
 		max_tokens: maxTokens ?? DEFAULT_MAX_TOKENS,
 		messages: [{ role: "user", content: plan.query }],
 		tools: [
