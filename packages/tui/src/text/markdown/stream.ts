@@ -4,8 +4,8 @@
  */
 import { mathCloserEnd, mathSpanAt } from "@oh-my-pi/pi-utils/math-delimiters";
 
-const FENCE_LINE = /^((?:[ \t]*>)*)([ \t]*)(`{3,}|~{3,})(.*)$/;
-const LIST_ITEM = /^(?:[ \t]*>)*([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)\S/;
+const FENCE_LINE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const LIST_ITEM = /^[ \t]*([-*+]|\d{1,9}[.)])([ \t]+)\S/;
 
 function columns(whitespace: string): number {
 	let cells = 0;
@@ -19,8 +19,12 @@ function columns(whitespace: string): number {
  * anywhere else four columns in is indented code, not a fence.
  */
 export function endsInsideOpenFence(text: string): boolean {
+	return streamingBlock(text).open !== undefined;
+}
+
+function streamingBlock(text: string): FenceState {
 	// A streaming answer is scanned every frame as it grows: resume from its last complete line.
-	let state: FenceState = { open: undefined, listColumn: 0 };
+	let state: FenceState = { open: undefined, listColumn: 0, quoteDepth: 0, inlineStart: undefined };
 	let from = 0;
 	for (const memo of fenceMemos) {
 		if (memo.prefix.length > from && text.length >= memo.prefix.length && text.startsWith(memo.prefix)) {
@@ -30,18 +34,21 @@ export function endsInsideOpenFence(text: string): boolean {
 	}
 	const lastBreak = text.lastIndexOf("\n");
 	if (lastBreak >= from) {
-		state = scanFenceLines(text.slice(from, lastBreak), state);
+		state = scanFenceLines(text.slice(from, lastBreak), state, from);
 		from = lastBreak + 1;
 		fenceMemos.unshift({ prefix: text.slice(0, from), state });
 		if (fenceMemos.length > FENCE_MEMOS) fenceMemos.pop();
 	}
-	return scanFenceLines(text.slice(from), state).open !== undefined;
+	return from === text.length ? state : scanFenceLines(text.slice(from), state, from);
 }
 
 /** Fence scanning state after some lines: the open fence, and the content column of the list item they are in. */
 interface FenceState {
 	readonly open: { readonly char: string; readonly length: number } | undefined;
 	readonly listColumn: number;
+	readonly quoteDepth: number;
+	/** Start of the current prose block, absent after a blank or code line. */
+	readonly inlineStart: number | undefined;
 }
 
 /** The states of the last texts {@link endsInsideOpenFence} scanned, at their last line break. */
@@ -50,42 +57,62 @@ const fenceMemos: { readonly prefix: string; readonly state: FenceState }[] = []
 const FENCE_MEMOS = 4;
 
 /** `state` advanced over the lines of `chunk` (split on `\n`; a chunk without one is one line). */
-function scanFenceLines(chunk: string, state: FenceState): FenceState {
-	let { open, listColumn } = state;
+function scanFenceLines(chunk: string, state: FenceState, offset: number): FenceState {
+	let { open, listColumn, quoteDepth, inlineStart } = state;
 	for (const line of chunk.split("\n")) {
+		const start = offset;
+		offset += line.length + 1;
+		const quote = /^(?: {0,3}>[ \t]?)+/.exec(line)?.[0] ?? "";
+		const content = line.slice(quote.length);
+		const indent = columns(/^[ \t]*/.exec(content)![0]);
+		const match = FENCE_LINE.exec(content);
 		if (open) {
-			const match = FENCE_LINE.exec(line);
 			if (
 				match &&
-				match[3]![0] === open.char &&
-				match[3]!.length >= open.length &&
-				match[4]!.trim() === "" &&
-				columns(match[2]!) - listColumn <= 3
+				match[1]![0] === open.char &&
+				match[1]!.length >= open.length &&
+				match[2]!.trim() === "" &&
+				indent - listColumn <= 3
 			)
 				open = undefined;
 			continue;
 		}
-		if (line.trim() === "") continue;
-		const item = LIST_ITEM.exec(line);
-		if (item) {
-			listColumn = columns(item[1]!) + item[2]!.length + columns(item[3]!);
-		} else {
-			const indent = columns(/^[ \t]*/.exec(line)![0]);
-			if (indent < listColumn) listColumn = 0;
+		const depth = quote.match(/>/g)?.length ?? 0;
+		if (depth !== quoteDepth) {
+			quoteDepth = depth;
+			listColumn = 0;
+			inlineStart = undefined;
 		}
-		const match = FENCE_LINE.exec(line);
-		if (!match) continue;
-		const indent = columns(match[2]!);
-		if (indent - listColumn > 3 || indent < 0) continue;
-		if (match[3]![0] === "`" && match[4]!.includes("`")) continue;
-		open = { char: match[3]![0]!, length: match[3]!.length };
+		if (content.trim() === "") {
+			inlineStart = undefined;
+			continue;
+		}
+		if (indent < listColumn) listColumn = 0;
+		// Indented code can start a block but cannot interrupt a paragraph.
+		if (indent - listColumn >= 4 && inlineStart === undefined) continue;
+		const item = LIST_ITEM.exec(content);
+		if (item) {
+			listColumn = indent + item[1]!.length + columns(item[2]!);
+			inlineStart = start;
+		}
+		if (match && indent - listColumn <= 3 && !(match[1]![0] === "`" && match[2]!.includes("`"))) {
+			open = { char: match[1]![0]!, length: match[1]!.length };
+			inlineStart = undefined;
+		} else {
+			inlineStart ??= start;
+		}
 	}
-	return { open, listColumn };
+	return { open, listColumn, quoteDepth, inlineStart };
 }
 
 /** Whether `line` holds an unescaped `|` (a table line needs no outer pipes). */
 function hasPipe(line: string): boolean {
 	return /(?:^|[^\\])\|/.test(line);
+}
+
+function tableColumns(line: string): number {
+	const body = line.replace(/^[ \t>]*\|?/, "").replace(/(?<!\\)\|[ \t]*$/, "");
+	return 1 + (body.match(/(?<!\\)\|/g)?.length ?? 0);
 }
 
 const DELIMITER_ROW =
@@ -94,8 +121,8 @@ const DELIMITER_ROW =
 /**
  * `text` without the table row still being written at its end: a native
  * terminal lays out every row it gets, so a row is held back until its line
- * ends. Pipe lines that are no table yet (no delimiter row) or sit inside an
- * open fence are kept.
+ * ends. Pipe lines that are no table yet (no delimiter row) or sit inside a
+ * code block are kept.
  */
 export function holdPartialTableRow(text: string): string {
 	const lineStart = text.lastIndexOf("\n") + 1;
@@ -107,42 +134,20 @@ export function holdPartialTableRow(text: string): string {
 	// delimiter row with a pipe line directly above it, and every line between must be
 	// pipe lines. Finding the line starts by hand keeps a streaming source from being
 	// split (and copied) whole on every frame.
-	let delimiter = false;
+	let delimiterColumns = 0;
 	let lineEnd = lineStart - 1;
-	let above = "";
 	while (lineEnd > 0) {
 		const start = text.lastIndexOf("\n", lineEnd - 1) + 1;
 		const line = text.slice(start, lineEnd);
-		if (line.replace(/^[ \t>]*/, "") === "" || !hasPipe(line)) break;
-		if (DELIMITER_ROW.test(line) && hasPipe(above)) {
-			delimiter = true;
-			break;
+		if (!hasPipe(line)) break;
+		if (delimiterColumns && tableColumns(line) === delimiterColumns) {
+			const complete = text.slice(0, lineStart);
+			return streamingBlock(complete).inlineStart === undefined ? text : complete;
 		}
-		above = line;
+		delimiterColumns = DELIMITER_ROW.test(line) ? tableColumns(line) : 0;
 		lineEnd = start - 1;
 	}
-	if (!delimiter || endsInsideOpenFence(text.slice(0, lineStart))) return text;
-	return text.slice(0, lineStart);
-}
-
-/** Where the last block starts: after the last blank line. */
-function lastBlockStart(text: string): number {
-	let end = text.lastIndexOf("\n");
-	while (end > 0) {
-		const prev = text.lastIndexOf("\n", end - 1);
-		if (prev < 0) break;
-		let blank = true;
-		for (let i = prev + 1; i < end; i++) {
-			const cu = text.charCodeAt(i);
-			if (cu !== 0x20 && cu !== 0x09 && cu !== 0x3e) {
-				blank = false;
-				break;
-			}
-		}
-		if (blank) return end + 1;
-		end = prev;
-	}
-	return 0;
+	return text;
 }
 
 /** One past the matching `]` of the `[` at `open`, or -1. */
@@ -261,12 +266,14 @@ function openSpan(block: string): OpenLink | OpenMath | undefined {
  * `text` with an open link or math span in its last block closed the way it
  * is heading: a link destination gets its `)`, math loses a dangling partial
  * command or `^`/`_`, gets its braces balanced and its closer. Currency,
- * escapes, images, code spans and anything inside an open fence stay literal.
+ * escapes, images, code spans and fenced or indented code stay literal.
  */
 export function speculativeStreamingSource(text: string): string {
-	if (endsInsideOpenFence(text)) return text;
-	const start = lastBlockStart(text);
+	const { inlineStart: start } = streamingBlock(text);
+	if (start === undefined) return text;
 	const block = text.slice(start);
+	// Plain streaming prefixes need no character-by-character inline scan.
+	if (!block.includes("[") && !block.includes("$") && !block.includes("\\(")) return text;
 	const open = openSpan(block);
 	if (!open) return text;
 	if (open.kind === "link") return text + ")".repeat(open.depth);

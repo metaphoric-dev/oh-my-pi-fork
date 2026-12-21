@@ -101,6 +101,34 @@ describe("stable prefix", () => {
 });
 
 describe("speculatively closed spans", () => {
+	it("recognizes late openers after a long plain stream and after a prefix edit", () => {
+		const text = "a".repeat(8192);
+		for (let end = 1; end <= text.length; end += 64) {
+			expect(speculativeStreamingSource(text.slice(0, end))).toBe(text.slice(0, end));
+		}
+		expect(speculativeStreamingSource(`${text} [docs](url`)).toBe(`${text} [docs](url)`);
+		expect(speculativeStreamingSource(`[docs](${text}`)).toBe(`[docs](${text})`);
+		expect(speculativeStreamingSource(`${text}\n\nValue $x^`)).toBe(`${text}\n\nValue $x$`);
+	});
+
+	it.each([
+		"Prose\n\n    [docs](https://ex",
+		"\t$x^",
+		"- item\n\n      [docs](url",
+		">     $x^",
+		"> - item\n>\n>       [docs](url",
+	])("keeps indented code literal and resumes speculation after dedent: %j", code => {
+		expect(speculativeStreamingSource(code)).toBe(code);
+		expect(speculativeStreamingSource(`${code}\nSee [next](url`)).toBe(`${code}\nSee [next](url)`);
+	});
+
+	it.each(["- item\n\n    ", ">    ", "> - item\n>\n>     ", "Paragraph\n    "])(
+		"closes spans in indented prose at %j",
+		prefix => {
+			expect(speculativeStreamingSource(`${prefix}[docs](url`)).toBe(`${prefix}[docs](url)`);
+		},
+	);
+
 	const prose = "Opening prose long enough to wrap across a couple of terminal rows here.";
 
 	it.each([
@@ -134,7 +162,7 @@ describe("speculatively closed spans", () => {
 		expect(speculativeStreamingSource(source)).toBe(closed);
 	});
 
-	it("handles consecutive blank lines, trailing blank lines, blockquotes, and single-block inputs in lastBlockStart", () => {
+	it("handles consecutive blank lines, trailing blank lines, blockquotes, and single-block inputs", () => {
 		expect(speculativeStreamingSource("Paid $5 and $\n\n\nValue $x^")).toBe("Paid $5 and $\n\n\nValue $x$");
 		expect(speculativeStreamingSource("Value $x^\n\n")).toBe("Value $x^\n\n");
 		expect(speculativeStreamingSource("> Quote $x^\n>\n> Next $y^")).toBe("> Quote $x^\n>\n> Next $y$");
@@ -149,6 +177,18 @@ describe("speculatively closed spans", () => {
 });
 
 describe("holdPartialTableRow", () => {
+	it.each(["PR | Title\n--- | ---\n", "| PR | Title |\n| --- | --- |\n"])(
+		"holds each pipe row from the first until its newline under %j",
+		header => {
+			let complete = header;
+			for (const row of ["#1 | x", "#2 | y"]) {
+				expect(holdPartialTableRow(complete + row)).toBe(complete);
+				complete += `${row}\n`;
+				expect(holdPartialTableRow(complete)).toBe(complete);
+			}
+		},
+	);
+
 	const table = "Intro.\n\n| PR | Title |\n| --- | :-: |\n| #1 | one |";
 	const bare = "PR | Title\n--- | ---\n#1 | one";
 	const closedFence = "```ts\nx\n```\n\n";
@@ -164,6 +204,11 @@ describe("holdPartialTableRow", () => {
 		// Keeps pipe lines that are no table yet or sit inside an open fence.
 		...[
 			"| a |\n| b",
+			"--- | ---\n#1 | one\n#2 | tw",
+			"    a | b\n    --- | ---\n    c | d",
+			"a | b | c\n--- | ---\n#1 | x",
+			"Prose\n--- | ---\n#1 | one\n#2 | tw",
+			"```md\nPR | Title\n--- | ---\n#1 | x",
 			"| a |\n| --- | -",
 			"\n| a |\n| b",
 			`\`\`\`md\n${table}\n| #2`,
