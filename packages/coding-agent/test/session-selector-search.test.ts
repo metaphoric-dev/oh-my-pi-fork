@@ -179,12 +179,39 @@ describe("session picker search", () => {
 		},
 	);
 
+	it("resumes the selected fuzzy match after a late scan and uses the full listing on the next edit", async () => {
+		const literal = makeSession("literal", { title: "zzmarkr" });
+		const fuzzy = makeSession("fuzzy", { title: "zzmarker notes" });
+		const fresh = makeSession("late", { title: "zzmarkrs" });
+		const listing = Promise.withResolvers<readonly SessionInfo[]>();
+		const resumed: string[] = [];
+		const harness = makeHarness([literal, fuzzy], undefined, {
+			completeSessions: listing.promise,
+			onSelect: session => resumed.push(session.path),
+		});
+		harness.type("zzmarkr");
+		expect(harness.filtered()).toEqual(["literal"]);
+		vi.runAllTimers();
+		expect(harness.filtered()).toEqual(["literal", "fuzzy"]);
+		harness.selector.press("down");
+		listing.resolve([literal, fuzzy, fresh]);
+		await listing.promise;
+		harness.selector.press("enter");
+		expect(resumed).toEqual([fuzzy.path]);
+
+		harness.type("s");
+		expect(harness.filtered()).toEqual(["late"]);
+	});
+
 	it("does not restart a canceled search when a full listing arrives under a manually selected row", async () => {
 		const first = makeSession("first", { title: "zzmarkr" });
 		const second = makeSession("second", { title: "zzmarkr notes" });
 		const fresh = makeSession("late", { title: "zzmarker" });
 		const listing = Promise.withResolvers<readonly SessionInfo[]>();
-		const harness = makeHarness([first, second], undefined, { completeSessions: listing.promise });
+		const harness = makeHarness([first, second], undefined, {
+			completeSessions: listing.promise,
+			loadAllSessions: async () => ({ sessions: [first, second] }),
+		});
 		harness.type("zzmarkr");
 		harness.selector.handleInput("\x1b[B");
 		listing.resolve([first, second, fresh]);
@@ -192,6 +219,12 @@ describe("session picker search", () => {
 		vi.runAllTimers();
 
 		expect(harness.filtered()).toEqual(["first", "second"]);
+
+		harness.selector.press("tab");
+		await Promise.resolve();
+		harness.selector.press("tab");
+		vi.runAllTimers();
+		expect(harness.filtered()).toContain("late");
 	});
 
 	it("follows the latest query when it changes mid-typing", () => {

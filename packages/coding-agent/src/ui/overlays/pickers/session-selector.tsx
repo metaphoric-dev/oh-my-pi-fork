@@ -234,6 +234,13 @@ export function SessionSelector(props: SessionSelectorProps): JSXNode {
 	let settleTimer: Timer | undefined;
 	let fuzzyTimer: Timer | undefined;
 	let settleCancelledForSelection = false;
+	let applyPendingListing: (() => void) | undefined;
+	const resetSearchSelection = (): void => {
+		settleCancelledForSelection = false;
+		applyPendingListing?.();
+		applyPendingListing = undefined;
+		fuzzy.set(undefined);
+	};
 	const cancelSettle = (): void => {
 		clearTimeout(settleTimer);
 		clearTimeout(fuzzyTimer);
@@ -254,11 +261,16 @@ export function SessionSelector(props: SessionSelectorProps): JSXNode {
 			sessions => {
 				const target = listingScope === "folder" ? folderSessions : global;
 				if (!alive || target.peek() === sessions) return;
+				// Replacing the search plan would drop its fuzzy rows, including the user's pick.
+				if (scope() === listingScope && settleCancelledForSelection && query()) {
+					applyPendingListing = () => target.set(sessions);
+					return;
+				}
 				batch(() => {
 					target.set(sessions);
 					if (scope() !== listingScope) return;
 					fuzzy.set(undefined);
-					if (!settleCancelledForSelection) scheduleSettle(query());
+					scheduleSettle(query());
 				});
 			},
 			() => {},
@@ -466,8 +478,7 @@ export function SessionSelector(props: SessionSelectorProps): JSXNode {
 		batch(() => {
 			search.set(line);
 			if (!changed) return;
-			settleCancelledForSelection = false;
-			fuzzy.set(undefined);
+			resetSearchSelection();
 			resetWindow(0);
 			scheduleSettle(line.text);
 			// Follow the best result as more matches arrive, unless the user picks a row.
@@ -588,10 +599,9 @@ export function SessionSelector(props: SessionSelectorProps): JSXNode {
 	const switchScope = (next: "folder" | "all"): void => {
 		const prevSelected = selected()?.path;
 		cancelSettle();
-		settleCancelledForSelection = false;
 		batch(() => {
+			resetSearchSelection();
 			scope.set(next);
-			fuzzy.set(undefined);
 			const activeQuery = query();
 			if (activeQuery && next === "all") runSettle(activeQuery, true);
 			const list = visible();
