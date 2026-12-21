@@ -155,6 +155,7 @@ import {
 	type ToolDefinition,
 	wrapRegisteredTools,
 } from "./extensibility/extensions";
+import { importExtensionModule } from "./extensibility/extensions/loader";
 import type { UserWaitTracker } from "./extensibility/extensions/user-wait";
 import { formatExtensionLoadNotifications } from "./extensibility/extensions/load-errors";
 import {
@@ -6625,6 +6626,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				}
 			}
 		}
+		let deferredEligibility: (() => Promise<(resolvedPath: string) => boolean>) | undefined;
 		if (agentKind === "main") {
 			// Live skills/commands discovery settings: rediscover skills and file slash
 			// commands, rebuild the prompt, and notify command pickers (TUI/RPC/ACP).
@@ -6716,6 +6718,48 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				const generation = customToolGenerations.get(scopeKey);
 				if (generation) toolSession.customToolPaths = generation.paths;
 			};
+			const discoverScopeSources = async (roots: EffectiveExtensionRoots, cwdNow: string) => {
+				const scopeKey = path.resolve(cwdNow);
+				for (const configured of roots.configured) seenConfiguredExtensions.add(configured);
+				resetCapabilities();
+				const startupScopeKey = path.resolve(cwd);
+				const [scopeGoverned, startupGoverned, enabledPaths] = await Promise.all([
+					discoverGovernedExtensions(roots, cwdNow),
+					governedExtensionsByScope.has(startupScopeKey) || startupScopeKey === scopeKey
+						? undefined
+						: discoverGovernedExtensions(roots, cwd),
+					discoverSessionExtensionPaths({ extensionRoots: () => roots }, cwdNow, settings),
+				]);
+				governedExtensionsByScope.set(scopeKey, scopeGoverned);
+				if (startupGoverned) governedExtensionsByScope.set(startupScopeKey, startupGoverned);
+				const governed = new Set([...governedExtensionsByScope.values()].flatMap(scope => [...scope]));
+				const enabled = new Set(enabledPaths.map(extensionPath => resolvePath(extensionPath, cwdNow)));
+				return { governed, enabled };
+			};
+			let eligibilitySnapshot:
+				| { revision: number; cwd: string; allows: (resolvedPath: string) => boolean }
+				| undefined;
+			deferredEligibility = async () => {
+				// Reuse discovery across factory binding unless a live edit or project move intervened.
+				for (;;) {
+					const revision = settings.revision;
+					const cwdNow = sessionManager.getCwd();
+					if (eligibilitySnapshot?.revision === revision && eligibilitySnapshot.cwd === cwdNow)
+						return eligibilitySnapshot.allows;
+					const roots = buildSessionExtensionRoots();
+					if (roots.mode === "explicit-only") return () => true;
+					const { governed, enabled } = await discoverScopeSources(roots, cwdNow);
+					if (revision !== settings.revision || cwdNow !== sessionManager.getCwd()) continue;
+					const allows = (resolvedPath: string) => {
+						if (!governed.has(resolvedPath) || enabled.has(resolvedPath)) return true;
+						// A skipped import has not joined the runner. Re-enable must still bind it.
+						attemptedExtensionPaths.delete(resolvedPath);
+						return false;
+					};
+					eligibilitySnapshot = { revision, cwd: cwdNow, allows };
+					return allows;
+				}
+			};
 			const reconcileProjectScope = async (): Promise<void> => {
 				// Startup-deferred sources join first so a cwd change suspends them like the rest.
 				await session.loadDeferredExtensions();
@@ -6727,20 +6771,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				let enabled: Set<string> | undefined;
 				// Explicit-only sessions (`--no-extensions`, trusted allowlists) ignore discovery and both settings.
 				if (roots.mode !== "explicit-only") {
-					for (const configured of roots.configured) seenConfiguredExtensions.add(configured);
-					resetCapabilities();
-					const startupScopeKey = path.resolve(cwd);
-					const [scopeGoverned, startupGoverned, enabledPaths] = await Promise.all([
-						discoverGovernedExtensions(roots, cwdNow),
-						governedExtensionsByScope.has(startupScopeKey) || startupScopeKey === scopeKey
-							? undefined
-							: discoverGovernedExtensions(roots, cwd),
-						discoverSessionExtensionPaths({ extensionRoots: () => roots }, cwdNow, settings),
-					]);
-					governedExtensionsByScope.set(scopeKey, scopeGoverned);
-					if (startupGoverned) governedExtensionsByScope.set(startupScopeKey, startupGoverned);
-					governed = new Set([...governedExtensionsByScope.values()].flatMap(scope => [...scope]));
-					enabled = new Set(enabledPaths.map(extensionPath => resolvePath(extensionPath, cwdNow)));
+					({ governed, enabled } = await discoverScopeSources(roots, cwdNow));
 					const loadedPaths = new Set(
 						extensionRunner.getLoadedExtensions().map(extension => extension.resolvedPath),
 					);
@@ -7342,10 +7373,14 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			const forwardedPreparedExtensions = extensionsResult.preparedExtensions ?? [];
 			const runtime = extensionsResult.runtime;
 			session.setDeferredExtensionLoader(async () => {
-				const loaded = await logger.time(
-					"loadDeferredExtensions",
-					loadExtensions,
-					[...deferredExtensionPaths],
+				const prepared = await logger.time("loadDeferredExtensions", () =>
+					Promise.all(deferredExtensionPaths.map(source => importExtensionModule(source, cwd))),
+				);
+				// Imports may have been paused while a live settings edit queued reconciliation.
+				const eligible = await deferredEligibility?.();
+				if (session.isDisposed) return;
+				const loaded = await bindPreparedExtensions(
+					eligible ? prepared.filter(source => eligible(source.resolvedPath)) : prepared,
 					cwd,
 					eventBus,
 					runtime,
@@ -7356,18 +7391,26 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				for (const message of formatExtensionLoadNotifications(loaded.errors)) {
 					session.emitNotice("warning", message, "extensions");
 				}
+				// Async factories may also yield to a settings edit before publication.
+				const publish = loaded.extensions.length ? await deferredEligibility?.() : undefined;
 				if (session.isDisposed) return;
 				// Providers queue until the runner is initialized; drain them as session creation does.
 				for (const { name, config, sourceId } of runtime.pendingProviderRegistrations.splice(0)) {
+					if (publish && !publish(resolvePath(sourceId, cwd))) continue;
 					modelRegistry.registerProvider(name, config, sourceId);
 				}
-				const deferredPrepared = loaded.preparedExtensions ?? [];
-				const deferredPaths = loaded.extensions.map(extension => extension.resolvedPath);
+				const active = publish
+					? loaded.extensions.filter(source => publish(source.resolvedPath))
+					: loaded.extensions;
+				const deferredPaths = active.map(extension => extension.resolvedPath);
+				const deferredPrepared = (loaded.preparedExtensions ?? []).filter(source =>
+					deferredPaths.includes(source.resolvedPath),
+				);
 				forwardedPreparedExtensions.push(...deferredPrepared);
 				extensionPaths.push(...deferredPaths);
 				for (const prepared of deferredPrepared) forwardablePreparedExtensions.set(prepared.resolvedPath, prepared);
 				forwardableExtensionPaths.push(...deferredPaths);
-				await extensionRunner.addExtensions(loaded.extensions);
+				await extensionRunner.addExtensions(active);
 			});
 		}
 		if (startDeferredMCPDiscovery) {

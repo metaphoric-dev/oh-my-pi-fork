@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { cfgDisabledExtensionList } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { loadExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
 import {
@@ -15,6 +16,7 @@ import {
 import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
+import { waitFor } from "./helpers/t-coding-agen-34";
 
 const logSessionStart = (logPath: string, label: string) =>
 	`pi.on("session_start", () => { require("node:fs").appendFileSync(${JSON.stringify(logPath)}, "${label}\\n"); });`;
@@ -198,5 +200,49 @@ describe("startup-deferred extensions", () => {
 		});
 		await owner.loadDeferredExtensions();
 		expect(order).toEqual(["other", "request"]);
+	});
+
+	it("skips a source disabled during import and binds it once on re-enable", async () => {
+		const fleet = kit.dir.join("fleet");
+		const path = kit.dir.join("fleet/paused.ts");
+		const log = kit.dir.join("start.log");
+		const started = kit.dir.join("started");
+		const resume = kit.dir.join("resume");
+		await Bun.write(
+			path,
+			`
+			await Bun.write(${JSON.stringify(started)}, "");
+			while (!(await Bun.file(${JSON.stringify(resume)}).exists())) await Bun.sleep(5);
+			export default function(pi) { ${DEFERRED_TOOL_EXTENSION(log)} }
+		`,
+		);
+		const settings = Settings.isolated({ extensions: [fleet] });
+		const session = await kit.start({
+			settings,
+			disableExtensionDiscovery: undefined,
+			toolNames: ["read"],
+			preloadedExtensions: await loadExtensions([], kit.dir.path()),
+			deferredExtensionPaths: [path],
+			rules: [],
+			preloadedCustomToolPaths: [],
+		});
+		await session.extensionRunner!.emit({ type: "session_start" });
+		const loading = session.loadDeferredExtensions();
+		try {
+			await waitFor(() => Bun.file(started).exists(), 3000);
+			cfgDisabledExtensionList.set(settings, ["extension-module:paused"]);
+		} finally {
+			await Bun.write(resume, "");
+		}
+		await loading;
+		await session.refreshProjectScope();
+		expect(await Bun.file(log).exists()).toBe(false);
+		expect(session.extensionPaths).not.toContain(path);
+		expect(session.getAllToolNames()).not.toContain("deferred_probe");
+		cfgDisabledExtensionList.set(settings, []);
+		await session.refreshProjectScope();
+		expect(await Bun.file(log).text()).toBe("deferred\n");
+		expect(session.extensionPaths).toContain(path);
+		expect(session.getEnabledToolNames()).toContain("deferred_probe");
 	});
 });
