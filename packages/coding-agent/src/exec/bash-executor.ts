@@ -116,6 +116,8 @@ export interface BashExecutorOptions {
 	 * enforced by the embedded shell's `git` builtin.
 	 */
 	gitGuard?: boolean;
+	/** Serve supported worktree adds through the embedded shell's Git layer. */
+	worktreeClone?: boolean;
 	/** ovnfs command for the git guard's separate-checkout guidance. */
 	ovnfs?: string;
 	/**
@@ -1028,9 +1030,11 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 
 	// The embedded shell reads its builtin switches from the session env; a
 	// different env also keys a separate persistent session.
-	const sessionEnv = options?.gitGuard
-		? { ...shellEnv, PI_GIT_GUARD: "1", PI_GIT_GUARD_OVNFS: options.ovnfs ?? "" }
-		: shellEnv;
+	const sessionEnv = {
+		...shellEnv,
+		...(options?.gitGuard && { PI_GIT_GUARD: "1", PI_GIT_GUARD_OVNFS: options.ovnfs ?? "" }),
+		...(options?.worktreeClone !== undefined && { PI_SMART_GIT: options.worktreeClone ? "1" : "0" }),
+	};
 	// Daemon-backed commands like ovnfs report over the touch channel even on Linux: the writes
 	// happen outside the invoking process tree. Only interpreter preloads are redundant with seccomp.
 	const touchTracked = Boolean(options?.filesystem?.onFileChange);

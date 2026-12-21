@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { applyPatchShellInput } from "@oh-my-pi/pi-coding-agent/tools/bash-apply-patch";
 import { canUseInteractiveBashPty } from "@oh-my-pi/pi-coding-agent/tools/bash-pty-selection";
-import { rewriteGitWorktreeAdd } from "@oh-my-pi/pi-coding-agent/tools/bash-worktree-rewrite";
 
 const originalPlatform = process.platform;
 const originalNoPty = Bun.env.PI_NO_PTY;
@@ -39,29 +38,5 @@ describe("applyPatchShellInput", () => {
 		expect(applyPatchShellInput("apply_patch < fix.patch")).toBeNull();
 		expect(applyPatchShellInput("apply_patcher x")).toBeUndefined();
 		expect(applyPatchShellInput("git apply fix.patch")).toBeUndefined();
-	});
-});
-
-describe("rewriteGitWorktreeAdd", () => {
-	const OMP = ["bun", "/opt/omp cli.ts"] as const;
-	const CLI = "bun '/opt/omp cli.ts' worktree add";
-
-	it.each([
-		["git worktree add -b feat ../wt origin/main", `${CLI} -b feat -- ../wt origin/main`],
-		["git worktree add 'path with spaces'", `${CLI} -- 'path with spaces'`],
-		["cd x && git -C repo worktree add ../wt && ls", `cd x && ${CLI} -C repo -- ../wt && ls`],
-	])("routes %s through omp with an option terminator, keeping shell structure", (command, rewritten) => {
-		expect(rewriteGitWorktreeAdd(command, OMP)).toBe(rewritten);
-	});
-
-	it.each([
-		"git worktree add --lock ../wt",
-		'git worktree add "$HOME/wt"',
-		"FOO=1 git worktree add ../wt",
-		"git worktree list",
-		"printf x | git worktree add ../wt",
-		"git worktree add ../wt | cat",
-	])("leaves unsupported or unsafe %s unchanged", command => {
-		expect(rewriteGitWorktreeAdd(command, OMP)).toBe(command);
 	});
 });

@@ -36,8 +36,7 @@ export async function addWorktree(options: AddWorktreeOptions): Promise<void> {
 		throw new Error("fatal: options '-b' and '-B' cannot be used together");
 	}
 	const cwd = path.resolve(options.cwd ?? process.cwd());
-	// The bash tool routes `git worktree add` here, so discovery stops at a bare repository (or a
-	// `.git` dir) as git does; worktrees from it get a plain checkout, having no work tree to clone.
+	// Stop discovery at a bare repository or `.git` directory as Git does. Neither has a checkout to clone.
 	const repository = vcs.requireGit(cwd, { gitDirs: true });
 	const worktreePath = path.resolve(cwd, options.path);
 	try {

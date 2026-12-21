@@ -78,7 +78,6 @@ import type {
 	ClientBridgeTerminalOutput,
 } from "../session/client-bridge";
 import { DEFAULT_MAX_BYTES, enforceInlineByteCap, saveOutputArtifact } from "./streaming-output";
-import { resolveCliEntryCmd } from "../subprocess/worker-client";
 import { TerminalGraphicsDecoder } from "../utils/terminal-graphics";
 import { appendImageLinks } from "../utils/image-temp";
 import { quotePosixArgument } from "../utils/shell-quote";
@@ -90,7 +89,6 @@ import type { ShellTrace } from "@oh-my-pi/pi-wire";
 import { applyPatchShellInput } from "./bash-apply-patch";
 import { hostCommandUrls, urlBacking } from "./bash-host-urls";
 import { bashInterception } from "./bash-interceptor";
-import { rewriteGitWorktreeAdd } from "./bash-worktree-rewrite";
 import { canUseInteractiveBashPty } from "./bash-pty-selection";
 import { invalidateGithubCacheForBashCommand, invalidateGithubCacheForBashResult } from "./gh-cache-invalidation";
 import { serviceLogs, startService, type ServiceReady } from "../launch/services";
@@ -1332,6 +1330,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 				seedSessionKey: sessionKey,
 				minimize: !nativeShapingOff(this.session),
 				gitGuard: cfgBashGitGuard.get(this.session.settings),
+				worktreeClone: cfgWorktreeClone.get(this.session.settings),
 				ovnfs: ovnfsCommand(this.session.settings),
 				timeout: 10_000,
 				signal,
@@ -1854,6 +1853,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 						}),
 						signal: runSignal,
 						gitGuard: cfgBashGitGuard.get(this.session.settings),
+						worktreeClone: cfgWorktreeClone.get(this.session.settings),
 						ovnfs: ovnfsCommand(this.session.settings),
 						// Bound to the job's own signal: the job outlives the call that started it.
 						filesystem: this.#urlFilesystem(
@@ -2162,14 +2162,6 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		if (repaired !== null) {
 			pendingNotices.push("[dropped stray `\\` after `<<EOF &&`]");
 			command = repaired;
-		}
-
-		if (cfgWorktreeClone.get(this.session.settings)) {
-			const rewritten = rewriteGitWorktreeAdd(command, resolveCliEntryCmd());
-			if (rewritten !== command) {
-				pendingNotices.push("[ran as `omp worktree add`: CoW clone without .git or untracked .env]");
-				command = rewritten;
-			}
 		}
 
 		// Best-effort cache invalidation: drop github-cache rows for any issue/PR
@@ -2787,6 +2779,7 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 						notifyAllowance: notify ? new NotifyAllowance(timeoutMs !== undefined) : undefined,
 					}),
 					gitGuard: cfgBashGitGuard.get(this.session.settings),
+					worktreeClone: cfgWorktreeClone.get(this.session.settings),
 					ovnfs: ovnfsCommand(this.session.settings),
 					filesystem: this.#urlFilesystem(
 						signal,

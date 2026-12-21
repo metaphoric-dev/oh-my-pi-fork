@@ -12,7 +12,7 @@
   - `packages/coding-agent/src/internal-urls/url-filesystem.ts` — router-backed shell filesystem for `scheme://` paths.
   - `packages/coding-agent/src/tools/bash-pty-selection.ts` — `canUseInteractiveBashPty()` decides whether a call may use the local PTY overlay.
   - `packages/coding-agent/src/tools/gh-cache-invalidation.ts` — drops `github-cache` rows for mutating `gh issue`/`gh pr` subcommands.
-  - `packages/coding-agent/src/tools/bash-worktree-rewrite.ts` — optional `git worktree add` clone rewrite.
+  - `crates/shell/src/tools/git.rs` — embedded Git dispatch after shell expansion.
   - `packages/coding-agent/src/launch/services.ts` — named-service validation and launch-broker calls.
   - `packages/coding-agent/src/exec/bash-executor.ts` — non-PTY shell execution.
   - `packages/coding-agent/src/tools/streaming-output.ts` — streaming buffer, truncation, artifact spill.
@@ -222,7 +222,7 @@ Choose the setting by the desired outcome:
 2. It hoists a leading `cd <path> && ...` into the working directory and strips that prefix from `command`.
 3. A nonblank `notify` subscribes to output, not to background execution. A bad regex or unavailable notice channel fails before execution.
 4. If `bashInterceptor.enabled` is on, `checkBashInterception()` runs against both the original command and the `cd`-stripped command. For each form, configured regexes still check the complete input first, then each flat command separated by unquoted/unescaped `&&`, `||`, `;`, `|`, `|&`, `&`, or newlines (excluding stages that consume piped stdin from `|` or `|&`, including across blank/comment continuations), followed by versions of those fragments without leading `NAME=value` assignments. A matching enabled rule throws before execution.
-5. When `worktree.clone` is enabled, recognized literal `git worktree add` commands are rewritten to the clone-backed worktree helper. GitHub cache invalidation then runs. A per-run `InternalUrlFilesystem` is injected into the native shell so `scheme://` paths resolve at operation time.
+5. GitHub cache invalidation runs. With `worktree.clone` enabled, the embedded shell tries to clone supported `git worktree add` requests after expansion. It delegates repository redirections such as `GIT_DIR` and unsupported forms to Git. A per-run `InternalUrlFilesystem` is injected into the native shell so `scheme://` paths resolve at operation time.
 6. A hoisted host directory resolves against `session.cwd` and `fs.stat()` verifies it is a directory; a URL directory is checked through the URL filesystem and handed to the shell as-is (service and PTY modes refuse it).
 7. Named services dispatch before finite-command timeout handling, default PTY to `true`, and use `ready.timeout` only for readiness. A `notify` regex travels in the service's launch spec: the broker feeds the service's output to the same `OutputNotifier` a job uses and sends each batch to the owner's connection as a `daemon-notify` event (`packages/coding-agent/src/launch/broker.ts`), which `services.ts` queues on the owning session. For finite commands, `timeout: 0` disables the deadline; otherwise `clampTimeout("bash", requestedTimeoutSec, tools.maxTimeout)` applies a positive global ceiling, then `TOOL_TIMEOUTS.bash` (`min: 1`, `max: 3600`). Clamping adds a notice line. The deadline is a native `ShellDeadline` that pauses while a tool command waits on a user's verdict (`propose`, through `AgentToolContext.awaitingVerdict`) and resumes with the time that was left, so the user's time never counts against the run.
 8. Execution path splits:

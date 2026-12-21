@@ -309,10 +309,11 @@ impl AddRequest {
 		if !dir.is_dir() || !native(&dir) || !native(&path) || !vacant(&path) {
 			return Ok(None);
 		}
-		let Some(repo) = GitRepo::discover(&dir)? else {
+		let Some(repo) = GitRepo::discover_with_git_dirs(&dir)? else {
 			return Ok(None);
 		};
-		if repo.is_reftable()
+		if !repo.has_worktree()
+			|| repo.is_reftable()
 			|| !native(repo.root())
 			// A cloned submodule keeps a `.git` pointer that is wrong from the
 			// new location; git leaves submodules unpopulated instead.
@@ -871,6 +872,18 @@ mod tests {
 				"warm"
 			);
 		}
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread")]
+	async fn worktree_add_stops_at_nested_bare_repository() {
+		let (_temp, repo) = fixture();
+		git(&repo, &["clone", "--bare", ".", "nested.git"]);
+		let (code, output) = run(&repo, "git -C nested.git worktree add ../../wt").await;
+		assert_eq!(code, Some(0), "{output}");
+		let branch = "branch refs/heads/wt";
+		assert!(git(&repo.join("nested.git"), &["worktree", "list", "--porcelain"]).contains(branch));
+		assert!(!git(&repo, &["worktree", "list", "--porcelain"]).contains(branch));
 	}
 
 	/// The in-process path must leave a worktree git itself accepts, print
