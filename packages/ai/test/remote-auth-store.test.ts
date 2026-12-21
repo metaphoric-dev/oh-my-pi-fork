@@ -806,6 +806,28 @@ describe("RemoteAuthCredentialStore + AuthStorage integration", () => {
 		]);
 	});
 
+	test.each([
+		["without", false],
+		["with", true],
+	] as const)("a refused disable restores an identical wire credential %s an intervening poll", async (_, poll) => {
+		const { credential } = await freshenServerCredential();
+		const { store, id, expectedData, disableIfMatches, refreshSnapshot } = await unsyncedBrokerStore();
+		const storage = track(new AuthStorage(store));
+		await storage.credentials.reload();
+
+		// Only the raw SQLite row changes. The broker's cached wire credential still matches.
+		serverStore.updateAuthCredential(id, { ...credential, refresh: "rotated-refresh" });
+		expect(storage.credentials.disableIfWireMatches(id, expectedData, "refresh failed")).toBe("disabled");
+		expect(storage.credentials.get("anthropic")).toBeUndefined();
+		if (poll) await storage.credentials.poll();
+		expect(await disableIfMatches.mock.results[0]!.value).toBe("mismatch");
+		await refreshSnapshot.mock.results[0]!.value;
+
+		expect(await storage.credentials.poll()).toBe(true);
+		expect(await storage.keys.get("anthropic")).toBe(credential.access);
+		expect(await storage.credentials.poll()).toBe(false);
+	});
+
 	test("the broker disables a row still matching the client's snapshot", async () => {
 		const { store, id, expectedData, disableIfMatches, disable, refreshSnapshot } = await unsyncedBrokerStore();
 

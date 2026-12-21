@@ -975,6 +975,8 @@ export class RemoteAuthCredentialStore implements AuthCredentialStore {
 		const found = this.#snapshot.credentials.find(entry => entry.id === id);
 		if (!found || !credentialDataMatches(found.provider, found.credential, expectedData)) return false;
 		this.#removeCredentialById(id);
+		// Record the pool's removal before a refused CAS can restore identical redacted data.
+		this.#refreshCredentialRevision();
 		void this.#client
 			.disableCredentialIfMatches(id, expectedData, disabledCause)
 			.then(outcome => {
