@@ -34,7 +34,7 @@ import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { replaceTabs } from "@oh-my-pi/pi-tui/text/width";
 import type { TspSpan } from "@oh-my-pi/pi-wire";
 import { APPROVE_ARM_MS } from "../../../modes/view-model/overlays/approval-dialog";
-import "../../styles/panels/approval-dialog";
+import { type ApprovalGeometry, DETAIL_ROWS } from "../../styles/panels/approval-dialog";
 import { getKeybindings } from "../../../config/keybindings/keybindings";
 import {
 	appApproveKeys,
@@ -143,9 +143,6 @@ const SEGMENT = /^\s*[✓?]\s/;
 /** The prompt title's lead before the tool's name. */
 const TOOL_TITLE = "Allow tool: ";
 
-/** Details rows shown before they scroll. */
-const DETAIL_ROWS = 8;
-
 export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 	const options = props.options ?? {};
 	const now = options.now ?? Date.now;
@@ -216,17 +213,18 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 	};
 	/** First details row the terminal shows (it clamps to the details). */
 	const offset = signal(0);
+	const geometry: ApprovalGeometry = { maxOffset: Number.POSITIVE_INFINITY };
 	const scrollBy = (by: ScrollRequest["by"]) => {
 		scroll.set({ by, n: untrack(scroll).n + 1 });
 		const page = DETAIL_ROWS - 1;
-		offset.set(
-			Math.max(0, Math.min(untrack(offset) + (by === "page-down" ? page : -page), details().length - DETAIL_ROWS)),
-		);
+		const start = Math.min(untrack(offset), geometry.maxOffset);
+		offset.set(Math.max(0, Math.min(start + (by === "page-down" ? page : -page), geometry.maxOffset)));
 	};
 	const toggle = () => {
 		if (!full) return;
 		expanded.set(!untrack(expanded));
 		offset.set(0);
+		geometry.maxOffset = Number.POSITIVE_INFINITY;
 	};
 	const details = (): string[] => (expanded() && full ? full : summary.slice(1));
 	/** The header notes natively shown under the title (the same in the summary and the full prompt). */
@@ -283,6 +281,7 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 				expandable: full !== undefined,
 				expanded: expanded(),
 				offset: offset(),
+				geometry,
 			})}
 			onKey={key => {
 				if (key.kind === "release") return false;
@@ -377,7 +376,10 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 				if (act === "approve") {
 					if (armed()) props.onApprove({ kind: "once" });
 				} else if (act === "deny") props.onDeny();
-				else if (act === "expand") toggle();
+				else if (act === "expand" && full) {
+					resetCountdown();
+					toggle();
+				}
 			}}
 		>
 			{() =>

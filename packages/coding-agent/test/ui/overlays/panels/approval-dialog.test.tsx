@@ -1,7 +1,11 @@
 /** @jsxImportSource @oh-my-pi/pi-tui */
-import { signal } from "@oh-my-pi/pi-tui";
+import { expect, test, vi } from "bun:test";
+import { createRoot, nativeRendering, resolveChildren, setNativeRenderingForTest, signal } from "@oh-my-pi/pi-tui";
+import { bubbleEvent, bubbleKey } from "@oh-my-pi/pi-tui/dispatch";
+import { paintNode } from "@oh-my-pi/pi-tui/term/paint";
+import { corpusEnvironment } from "@oh-my-pi/pi-tui/testing/corpus";
 import { ApprovalDialog, type ApprovalDialogOptions } from "../../../../src/ui/overlays/panels/approval-dialog";
-import { type Driver, panelSuite } from "./harness";
+import { type Driver, keyFromRaw, panelSuite } from "./harness";
 
 const SEGMENTS = [
 	"Allow tool: bash",
@@ -67,4 +71,82 @@ panelSuite({
 			},
 		};
 	},
+});
+
+test("paging reaches the wrapped end of a single command and returns immediately after repeated PageDown", () => {
+	const env = corpusEnvironment("dark");
+	const fullPrompt = `Allow tool: bash\nSTART ${"x".repeat(900)} END`;
+	createRoot(dispose => {
+		try {
+			const root = resolveChildren(() => (
+				<ApprovalDialog
+					prompt={"Allow tool: bash\npreview"}
+					options={{ fullPrompt }}
+					onApprove={noop}
+					onDeny={noop}
+				/>
+			))()[0]!;
+			const render = (width: number) => paintNode(env, root, width).rows.join("\n");
+			const press = (raw: string) => bubbleKey([root], keyFromRaw(raw));
+			press("\x0f");
+			expect(render(80)).toContain("START");
+			expect(render(80)).not.toContain("END");
+			press("\x1b[6~");
+			expect(render(80)).toContain("END");
+			press("\x1b[6~");
+			press("\x1b[5~");
+			expect(render(80)).toContain("START");
+			expect(render(150)).toContain("END");
+			press("\x1b[6~");
+			expect(render(80)).toContain("START");
+		} finally {
+			dispose();
+		}
+	});
+});
+
+test("native expand and collapse each renew the approval deadline once, as does Ctrl+O", () => {
+	const native = nativeRendering();
+	vi.useFakeTimers();
+	setNativeRenderingForTest(true);
+	try {
+		createRoot(dispose => {
+			try {
+				const events: string[] = [];
+				const options = {
+					fullPrompt: "Allow tool: write\nfull details",
+					timeout: 1000,
+					onTimeoutReset: () => events.push("reset"),
+					onTimeout: () => events.push("timeout"),
+				};
+				const root = resolveChildren(() => (
+					<ApprovalDialog
+						prompt={"Allow tool: write\npreview"}
+						options={options}
+						onApprove={noop}
+						onDeny={() => events.push("deny")}
+					/>
+				))()[0]!;
+				const click = () =>
+					bubbleEvent([root], { type: "action", key: "term/bar/expand", act: "expand", mods: [] });
+				vi.advanceTimersByTime(999);
+				click();
+				vi.advanceTimersByTime(999);
+				expect(events).toEqual(["reset"]);
+				click();
+				vi.advanceTimersByTime(999);
+				expect(events).toEqual(["reset", "reset"]);
+				bubbleKey([root], keyFromRaw("\x0f"));
+				vi.advanceTimersByTime(999);
+				expect(events).toEqual(["reset", "reset", "reset"]);
+				vi.advanceTimersByTime(1);
+				expect(events).toEqual(["reset", "reset", "reset", "timeout", "deny"]);
+			} finally {
+				dispose();
+			}
+		});
+	} finally {
+		setNativeRenderingForTest(native);
+		vi.useRealTimers();
+	}
 });

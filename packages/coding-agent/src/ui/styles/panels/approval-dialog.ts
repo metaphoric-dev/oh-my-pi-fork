@@ -14,7 +14,12 @@ import { findNode } from "../../node-tree";
 import { appApproveKeys } from "../../../config/keybindings/matchers";
 import { expandKeyLabel } from "../../keys/hints";
 
-const DETAIL_ROWS = 8;
+export const DETAIL_ROWS = 8;
+
+/** The terminal painter reports the last scroll position after wrapping and reserving the scrollbar. */
+export interface ApprovalGeometry {
+	maxOffset: number;
+}
 
 interface ApprovalTerm {
 	readonly title: string;
@@ -25,6 +30,7 @@ interface ApprovalTerm {
 	readonly expandable: boolean;
 	readonly expanded: boolean;
 	readonly offset: number;
+	readonly geometry: ApprovalGeometry;
 }
 
 defineRolePainter("col", "omp.approval", (node, cx): Block => {
@@ -42,14 +48,16 @@ defineRolePainter("col", "omp.approval", (node, cx): Block => {
 	const layout = (width: number) => entries.flatMap(entry => (entry.wraps ? wrap(entry.text, width) : [entry.text]));
 	let lines = layout(inner);
 	if (lines.length > DETAIL_ROWS) lines = layout(inner - 1);
+	const maxOffset = Math.max(0, lines.length - DETAIL_ROWS);
+	if (term.geometry) term.geometry.maxOffset = maxOffset;
 	const content: string[] = [];
 	if (lines.length === 0) content.push("");
 	else if (lines.length <= DETAIL_ROWS)
 		for (const line of lines) content.push(truncate(line, inner, theme.symbols.ellipsis));
 	else {
-		const start = Math.max(0, Math.min(term.offset ?? 0, lines.length - DETAIL_ROWS));
+		const start = Math.max(0, Math.min(term.offset ?? 0, maxOffset));
 		const thumb = Math.max(1, Math.floor((DETAIL_ROWS * DETAIL_ROWS) / lines.length));
-		const at = Math.round((start / (lines.length - DETAIL_ROWS)) * (DETAIL_ROWS - thumb));
+		const at = Math.round((start / maxOffset) * (DETAIL_ROWS - thumb));
 		lines.slice(start, start + DETAIL_ROWS).forEach((line, i) => {
 			const bar = i >= at && i < at + thumb ? theme.fg("accent", "█") : theme.fg("muted", "│");
 			content.push(`${padTo(truncate(line, inner - 1, theme.symbols.ellipsis), inner - 1)}${bar}`);
