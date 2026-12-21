@@ -39,5 +39,14 @@ export function isCatalogEndpointUrl(model: Model, url: string | undefined): boo
 	if (parsed.hostname === bundledHost(model.provider)) return true;
 	// The rule compiler validates `endpoint-hosts` as an array of strings.
 	const hosts = resolveCatalogPolicy(model).endpointHosts as readonly string[] | undefined;
-	return hosts?.includes(parsed.hostname) === true;
+	return hosts?.some(host => matchesEndpointHost(parsed.hostname, host)) === true;
+}
+
+function matchesEndpointHost(hostname: string, host: string): boolean {
+	const placeholder = "{location}";
+	if (!host.startsWith(placeholder)) return hostname === host;
+	const suffix = host.slice(placeholder.length);
+	if (!hostname.endsWith(suffix) || hostname.indexOf(".") > 63) return false;
+	const location = hostname.slice(0, hostname.length - suffix.length);
+	return /^[a-z]+-[a-z]+[0-9]+$/.test(location);
 }

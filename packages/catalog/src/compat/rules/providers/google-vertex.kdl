@@ -2,6 +2,8 @@
 
 provider "google-vertex" {
 	default-model "gemini-4-neon"
+	endpoint-hosts "{location}-aiplatform.googleapis.com" "aiplatform.googleapis.com" \
+		"aiplatform.us.rep.googleapis.com" "aiplatform.eu.rep.googleapis.com"
 	allow-unauthenticated #true
 	image-count-budget 200
 	// Vertex publishes Anthropic ids pinned to a revision (`claude-opus-4-8@default`);

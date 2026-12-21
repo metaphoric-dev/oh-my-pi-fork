@@ -73,6 +73,41 @@ describe("prewarmModelConnection", () => {
 		]);
 	});
 
+	it("warms each dispatched Vertex regional, global and REP origin once within the throttle interval", async () => {
+		const vertex = model("google-vertex", "google-vertex", "https://{location}-aiplatform.googleapis.com");
+		const { calls, fetch } = captureFetch();
+		const origins = [
+			"https://us-central1-aiplatform.googleapis.com",
+			"https://aiplatform.googleapis.com",
+			"https://aiplatform.us.rep.googleapis.com",
+			"https://aiplatform.eu.rep.googleapis.com",
+		];
+		await prewarmModelConnection(vertex, { fetch });
+		for (const origin of origins) {
+			await dispatch(vertex, `${origin}/v1/publishers/google/models/test-model:streamGenerateContent`);
+			await prewarmModelConnection(vertex, { fetch });
+			await prewarmModelConnection(vertex, { fetch });
+		}
+		expect(calls.map(call => [call.url, call.init.method])).toEqual(origins.map(origin => [origin, "HEAD"]));
+	});
+
+	it("rejects insecure, custom and lookalike Vertex origins", async () => {
+		const { calls, fetch } = captureFetch();
+		for (const origin of [
+			"http://us-central1-aiplatform.googleapis.com",
+			"https://gateway.example",
+			"https://us-central1-aiplatform.googleapis.com.example",
+			"https://proxy.us-central1-aiplatform.googleapis.com",
+			"https://invalid_region-aiplatform.googleapis.com",
+			`https://us-${"a".repeat(50)}1-aiplatform.googleapis.com`,
+		]) {
+			const vertex = model("google-vertex", "google-vertex", origin);
+			await dispatch(vertex, `${origin}/v1/predict`);
+			await prewarmModelConnection(vertex, { fetch });
+		}
+		expect(calls).toHaveLength(0);
+	});
+
 	it("throttles repeat warm-ups per origin, not globally", async () => {
 		const { calls, fetch } = captureFetch();
 		await dispatch(COPILOT, COPILOT_PLAN_URL);
