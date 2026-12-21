@@ -2042,8 +2042,10 @@ export class InputController {
 			// reschedule timer and strand the waiter. Non-forward outcomes (local
 			// consume, rejection) park the loop at their own dispatch sites, so a
 			// failed body degrades to idle instead of looping errors.
+			let capturedRevision: number | undefined;
 			if (this.#capturesLoopPrompt()) {
 				this.ctx.setLoopPrompt(text);
+				capturedRevision = this.ctx.loopPromptRevision;
 			}
 			// First, move any pending bash components to chat
 			this.ctx.flushPendingExecRuns();
@@ -2072,7 +2074,13 @@ export class InputController {
 				// semantics instead of throwing AgentBusyError.
 				const images = inputImages && inputImages.length > 0 ? [...inputImages] : undefined;
 				const parkLoop = () => {
-					if (this.ctx.loopPrompt === text) this.ctx.pauseLoop();
+					if (
+						capturedRevision !== undefined &&
+						this.ctx.loopPromptRevision === capturedRevision &&
+						this.ctx.loopPrompt === text
+					) {
+						this.ctx.pauseLoop();
+					}
 				};
 				await this.#promptSteer(
 					text,

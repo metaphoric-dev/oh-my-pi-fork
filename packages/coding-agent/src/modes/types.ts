@@ -684,6 +684,7 @@ export interface InteractiveModeContext {
 	loopModeEnabled: boolean;
 	loopModePaused: boolean;
 	loopPrompt?: string;
+	readonly loopPromptRevision: number;
 	loopLimit?: LoopLimitRuntime;
 	loopCondition?: LoopConditionConfig;
 	planModePlanFilePath?: string;

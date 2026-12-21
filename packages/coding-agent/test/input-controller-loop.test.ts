@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
 import { InputController } from "@oh-my-pi/pi-coding-agent/modes/controllers/input-controller";
-import { createInputContext, submitDraft } from "./helpers/tcodingagen16";
+import { createInputContext, pngImage, submitDraft } from "./helpers/tcodingagen16";
 
 const ORIGINAL = "original loop prompt";
 
@@ -18,6 +18,7 @@ function createLoopContext(options: {
 	const t = createInputContext({
 		ctx: {
 			loopModeEnabled: true,
+			loopPromptRevision: 0,
 			loopPrompt: ("prompt" in options ? options.prompt : ORIGINAL) as string | undefined,
 			handleBashCommand: vi.fn(),
 			queueCompactionMessage: vi.fn(),
@@ -41,6 +42,18 @@ function createLoopContext(options: {
 }
 
 describe("loop mode interjections", () => {
+	it("restores a rejected attachment without pausing an armed loop with the same text", async () => {
+		const prompt = "inspect [Image #1]";
+		const t = createLoopContext({ prompt });
+		const image = pngImage();
+		t.editor.pendingImages.push(image);
+		t.session.prompt.mockRejectedValueOnce(new Error("attachment too large"));
+		await submitDraft(t.editor, prompt);
+		expect(t.editor.pendingImages).toEqual([image]);
+		expect(t.ctx.showError).toHaveBeenCalledWith("attachment too large");
+		expect(t.ctx.loopPrompt).toBe(prompt);
+	});
+
 	it("submits prose and expands boundary-delimited emoticons even without a trailing space", async () => {
 		const t = createLoopContext({ onInput: true, prompt: undefined });
 		// A paste or restored draft bypasses inline expansion; submit must still expand it.

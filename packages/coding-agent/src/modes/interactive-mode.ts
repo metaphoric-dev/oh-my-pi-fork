@@ -884,6 +884,7 @@ export class InteractiveMode implements InteractiveModeContext {
 	loopModeEnabled = false;
 	loopModePaused = false;
 	loopPrompt: string | undefined = undefined;
+	loopPromptRevision = 0;
 	loopLimit: LoopLimitRuntime | undefined = undefined;
 	loopCondition: LoopConditionConfig | undefined = undefined;
 	/** Last state reported through `mode_changed`; starts inactive so a restored session's modes are reported too. */
@@ -3045,6 +3046,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		const { promise, resolve } = Promise.withResolvers<SubmittedUserInput>();
 		this.onInputCallback = input => {
 			this.onInputCallback = undefined;
+			this.#abortLoopCondition();
 			resolve(input);
 		};
 		this.#scheduleLoopAutoSubmit();
@@ -3239,7 +3241,8 @@ export class InteractiveMode implements InteractiveModeContext {
 			if (this.#loopConditionAbort === controller) this.#loopConditionAbort = undefined;
 		}
 
-		// Esc or a second /loop can land mid-command: re-check before acting on a stale verdict.
+		// A new waiter can already be checking the same prompt when the old command settles.
+		if (controller.signal.aborted) return false;
 		if (!this.loopModeEnabled || this.loopPrompt !== prompt || !this.onInputCallback) return false;
 		if (verdict.kind === "continue") return true;
 		if (verdict.kind === "aborted") return false;
@@ -3291,6 +3294,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		// A manual submit supersedes the pending gate, which was checking the previous iteration.
 		this.#abortLoopCondition();
 		this.loopPrompt = prompt;
+		this.loopPromptRevision++;
 		this.loopModePaused = false;
 		this.#syncLoopModeStatus();
 	}

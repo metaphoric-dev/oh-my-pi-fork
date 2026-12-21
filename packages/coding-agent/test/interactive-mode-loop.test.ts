@@ -218,7 +218,51 @@ describe("InteractiveMode loop auto-submit", () => {
 		expect(mode.loopModeEnabled).toBe(false);
 	});
 
+	it("keeps a same-text replacement when the original capture is rejected", async () => {
+		new InputController(mode).setupEditorSubmitHandler();
+		mode.loopModeEnabled = true;
+		const dispatch = vi.spyOn(session, "prompt").mockImplementationOnce(async () => {
+			await mode.handleLoopCommand("repeat");
+			throw new Error("rejected");
+		});
+		await mode.composer.onSubmit?.("repeat", ["repeat"]);
+		expect(dispatch).toHaveBeenCalledTimes(1);
+		expect(mode.loopPrompt).toBe("repeat");
+		expect(mode.loopModePaused).toBe(false);
+	});
+
 	describe("continue condition", () => {
+		it("cancels the pending --until check on Enter and only accepts the next check", async () => {
+			new InputController(mode).setupEditorSubmitHandler();
+			const stale = Promise.withResolvers<LoopConditionVerdict>();
+			const next = Promise.withResolvers<LoopConditionVerdict>();
+			const check = vi
+				.spyOn(loopCondition, "evaluateLoopCondition")
+				.mockReturnValueOnce(stale.promise)
+				.mockReturnValueOnce(next.promise);
+			mode.loopCondition = { command: "test -f DONE", until: true };
+			mode.loopLimit = { kind: "iterations", initial: 3, remaining: 3 };
+			const manual = armLoop("keep going");
+			await tick();
+			await mode.composer.onSubmit?.("one off", ["one off"]);
+			await tick(0);
+			expect(manual.map(input => input.text)).toEqual(["one off"]);
+			expect(check.mock.calls[0][1].signal?.aborted).toBe(true);
+			expect(mode.loopPrompt).toBe("keep going");
+			expect(mode.loopLimit.remaining).toBe(3);
+
+			const resumed = armLoop();
+			await tick();
+			stale.resolve({ kind: "halt", message: "obsolete" });
+			await tick(0);
+			expect(mode.loopModeEnabled).toBe(true);
+			expect(check.mock.calls[1][1].signal?.aborted).toBe(false);
+			next.resolve({ kind: "continue" });
+			await tick(0);
+			expect(resumed.map(input => input.text)).toEqual(["keep going"]);
+			expect(mode.loopLimit.remaining).toBe(2);
+		});
+
 		// A halted iteration never ran, so `/loop 3 --until ...` keeps all 3 remaining.
 		it("disables the loop without submitting or spending budget when the condition halts", async () => {
 			const message = "Loop condition `bun test` is now satisfied. Loop mode disabled.";
