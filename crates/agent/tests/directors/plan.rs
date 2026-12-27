@@ -76,7 +76,7 @@ fn plan_yolo_handoff_exits_writes_the_target_model_and_continues() {
 	world.set_state("plan", "decision_made", BindValue::Bool(true));
 	assert!(matches!(world.turn("plan presented", &[], 0), LoopDecision::Continue { .. }));
 	assert!(!world.active().iter().any(|&id| id == "plan"), "plan exited");
-	let writes = omp_session::components::con::con_writes(world.session.dom());
+	let writes = omp_session::components::console::con_writes(world.session.dom());
 	assert!(
 		writes
 			.iter()

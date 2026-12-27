@@ -122,7 +122,7 @@ num-traits = "0.2"
 omp-agent = { path = "crates/agent", version = "0.1.0" }
 omp-app = { path = "crates/app", version = "0.1.0" }
 omp-chat = { path = "crates/chat", version = "0.1.0" }
-omp-con = { path = "crates/con", version = "0.1.0" }
+omp-con = { path = "crates/console", version = "0.1.0" }
 omp-ar = { path = "crates/ar", version = "0.1.0" }
 omp-ast = { path = "crates/ast", version = "0.1.0" }
 omp-audio = { path = "crates/audio", version = "0.1.0" }

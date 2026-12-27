@@ -4,7 +4,7 @@ use omp_con::{Ctx, Origin, Source, Value};
 use omp_core::Str;
 use omp_session::{
 	ComponentRegistry, Session,
-	components::con::{ConWrite, con_write_txn, con_writes},
+	components::console::{ConWrite, con_write_txn, con_writes},
 };
 
 omp_con::var! {

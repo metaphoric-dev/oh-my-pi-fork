@@ -114,7 +114,7 @@ fn inline_blob(
 /// `Value::Display` uses command-stream spelling (`1`/`0`), while imported
 /// sessions may contain the equivalent words.
 fn session_bool(dom: &Dom, name: &str) -> Option<bool> {
-	omp_session::components::con::con_writes(dom)
+	omp_session::components::console::con_writes(dom)
 		.into_iter()
 		.rev()
 		.find(|write| write.name == name)

@@ -69,7 +69,7 @@ aliases, remote administration, and journal replay all address these declared va
 
 ## Status in omp
 
-**Implemented.** Primary implementation: `crates/con/src/lib.rs`. Typed convars and DOM-backed SESSION writes replace the former settings stack.
+**Implemented.** Primary implementation: `crates/console/src/lib.rs`. Typed convars and DOM-backed SESSION writes replace the former settings stack.
 
 ## References
 
@@ -77,4 +77,4 @@ aliases, remote administration, and journal replay all address these declared va
 - Valve Developer Community, ConVar (https://developer.valvesoftware.com/wiki/ConVar)
 - 0003 (session tree as authority), 0004 (lifecycle derives from the tree), 0013 (seeding and
   cfg), 0014 (command stream)
-- `crates/con/src/spec.rs`, `crates/con/src/dump.rs`, `crates/agent/src/vars.rs`
+- `crates/console/src/spec.rs`, `crates/console/src/dump.rs`, `crates/agent/src/vars.rs`

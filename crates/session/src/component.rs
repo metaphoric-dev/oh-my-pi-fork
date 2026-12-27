@@ -2,7 +2,7 @@ use omp_dom::{Dom, Handle, NodeSpec, Op, PropKey, Value};
 use omp_journal::{Entry, Kind};
 
 use crate::components::{
-	con::ConComponent,
+	console::ConComponent,
 	directors::DirectorsComponent,
 	jobs::JobsComponent,
 	lifecycle::{
