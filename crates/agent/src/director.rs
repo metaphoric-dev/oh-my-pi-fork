@@ -517,7 +517,7 @@ pub enum DirectorError {
 	Blob(#[from] BlobError),
 	/// A Director's session-layer convar write could not address `<meta><con>`.
 	#[error(transparent)]
-	ConWrite(#[from] omp_session::components::con::ConComponentError),
+	ConWrite(#[from] omp_session::components::console::ConComponentError),
 	/// An extension lifecycle hook failed.
 	#[error(transparent)]
 	Hook(#[from] crate::LifecycleHookError),
@@ -1398,12 +1398,12 @@ fn con_write_ops(session: &Session, writes: &[(Str, BindValue)]) -> Result<Vec<O
 	let cause = session.head().ok_or(DirectorError::MissingDirectors)?;
 	let mut ops = Vec::new();
 	for (name, value) in writes {
-		let write = omp_session::components::con::ConWrite {
+		let write = omp_session::components::console::ConWrite {
 			name:   name.clone(),
 			value:  Str::new(con_value(value.clone()).to_string()),
 			origin: Str::new_static("director"),
 		};
-		let txn = omp_session::components::con::con_write_txn(session.dom(), cause, &write)?;
+		let txn = omp_session::components::console::con_write_txn(session.dom(), cause, &write)?;
 		ops.extend(txn.ops);
 	}
 	Ok(ops)

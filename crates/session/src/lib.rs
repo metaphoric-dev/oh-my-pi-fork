@@ -10,7 +10,7 @@ pub mod components {
 	//! Built-in journal-derived `<meta>` components.
 
 	/// Journal-backed console-variable subtree boundary.
-	pub mod con;
+	pub mod console;
 	/// Journal-backed director engagement subtree boundary.
 	pub mod directors;
 	/// Detached-work projection component.

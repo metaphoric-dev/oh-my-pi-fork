@@ -18,7 +18,7 @@ use omp_dom::{Dom, Op, Txn};
 use omp_journal::{Entry, Kind, KindName};
 use omp_session::{
 	Session, SessionError,
-	components::con::{ConWrite, con_write_txn, con_writes},
+	components::console::{ConWrite, con_write_txn, con_writes},
 };
 use parking_lot::Mutex;
 
@@ -171,7 +171,7 @@ mod tests {
 	use std::sync::Arc;
 
 	use omp_con::Ctx;
-	use omp_session::{ComponentRegistry, Session, components::con::con_writes};
+	use omp_session::{ComponentRegistry, Session, components::console::con_writes};
 
 	use super::ConJournal;
 
