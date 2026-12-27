@@ -19,6 +19,10 @@ import sys
 
 
 AUDITED_LICENSE_FALLBACKS = {
+    "licenses/LICENSE.zlib-ng.txt": (
+        "python/cpython-source-deps zlib-ng-2.2.4 LICENSE.md",
+        Path(__file__).resolve().parent.parent / "licenses" / "LICENSE.zlib-ng.txt",
+    ),
     "licenses/LICENSE.zstd.txt": (
         "facebook/zstd v1.5.7 LICENSE",
         Path(__file__).resolve().parent.parent / "licenses" / "LICENSE.zstd.txt",
