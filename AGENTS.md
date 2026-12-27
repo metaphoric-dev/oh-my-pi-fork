@@ -19,7 +19,7 @@ rewrite of `pi`: port observable behavior, not TS shape.
   materialized session tree and patch stream. `crates/vocab`: shared closed
   DOM/TUI vocabulary. `crates/session`: journal-first session API, fold,
   components, rewind, and pure projections.
-- `crates/con`: typed convars, commands, bindings, aliases, and cfg persistence.
+- `crates/console`: typed convars, commands, bindings, aliases, and cfg persistence.
   `crates/cache`: unrelated document, GitHub, MCP, secret-key, and statistics
   caches; it does not own session history.
 - `crates/ext`: extension configuration, dependency resolution, lockfiles,

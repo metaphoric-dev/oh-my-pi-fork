@@ -29,7 +29,7 @@ and returns user actions through a mailbox; it cannot mutate controller state.
 | `omp-dom` (`crates/dom`) | Typed handle arena, atomic patches, streams, selectors, snapshots, and subscriptions. |
 | `omp-vocab` (`crates/vocab`) | Closed structural tag/property vocabulary shared by session DOM, macros, and TUI. |
 | `omp-session` (`crates/session`) | Journal-first write API, single live/replay fold, components, rewind lifecycle diff, and pure projections. |
-| `omp-con` (`crates/con`) | Typed convars, layers, cfg scripts, commands, binds, aliases, and actions. |
+| `omp-con` (`crates/console`) | Typed convars, layers, cfg scripts, commands, binds, aliases, and actions. |
 | `omp-cache` (`crates/cache`) | Non-authoritative document, GitHub, MCP, secret-key, and statistics caches. |
 
 The journal is durable authority; caches are disposable accelerators. User-facing configuration is
